@@ -1,6 +1,6 @@
 {
   "name": "deskspawn-sidecar",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,15 +12,15 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.81",
     "@ai-sdk/google": "^3.0.80",
-    "@ai-sdk/mcp": "^2.0.79",
+    "@ai-sdk/mcp": "^2.0.104",
     "@ai-sdk/openai": "^4.0.95",
     "@ai-sdk/openai-compatible": "^2.0.48",
     "@deskspawn/ai-core": "workspace:*",
     "ai": "^6.0.198",
     "cors": "^2.8.6",
     "express": "^5.3.0",
-    "pixelmatch": "^7.2.0",
-    "puppeteer-core": "^25.14.0",
+    "pixelmatch": "^8.0.0",
+    "puppeteer-core": "^25.18.1",
     "sharp": "^0.35.4",
     "zod": "^4.6.7"
   },

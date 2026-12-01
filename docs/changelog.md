@@ -5,6 +5,63 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.6.0 — 2026-12-01
+
+**Bundled runtime — preview works without a Node install:**
+
+- 🎁 **The Bun preview runtime ships with the app** (`externalBin`). Generated
+  apps are previewed with the bundled `bun.exe`, so users no longer need Bun or
+  Node on the machine. The MSIX payload includes it too (#227, #229).
+- 🖥️ **First-run environment check screen** with one-click setup for the two
+  runtime dependencies that still matter (Bun if missing, WebView2). Install
+  goes through a fixed `kind` enum (`bun|webview2`) — no arbitrary package IDs,
+  no shell (#228).
+- 🧰 The runtime resolver prefers the bundled binary, then `BUN_PATH`, `PATH`,
+  `~/.bun/bin` and the WinGet links directory, and passes the absolute path to
+  the sidecar so a freshly installed Bun works without restarting the app.
+
+**Fixes:**
+
+- 🌐 **Ollama / LM Studio now work in the desktop app.** Model listing and chat
+  both go through the sidecar (`/api/local-models`, `/local/v1`) instead of
+  fetching from the WebView, where the upstream servers rejected the
+  `tauri.localhost` origin with CORS errors (#232).
+- 🩹 **Config recovery is visible instead of looking like data loss**: a corrupt
+  `config.json` is quarantined with a backup, a BOM-prefixed config is read as
+  UTF-8 (was silently discarded), and a `currentApp` pointing at a missing app is
+  self-healed back to "no app selected". The recovery banner is rendered above
+  full-screen overlays — including the language and environment-check screens.
+- 🔌 Tauri's `updater` plugin is no longer registered. It panicked at startup
+  when its config block was removed, and no signing key exists yet (ADR-019);
+  a regression test now asserts config and registration stay in sync.
+- 🔁 The `/v1` sidecar proxy applies its 30 s timeout to headers only and
+  monitors SSE with an idle timeout, so long generations are not cut off.
+
+**Build / CI:**
+
+- 📦 **MSIX no longer bundles the sidecar twice** (~96 MB saved) and ships the
+  bundled runtime (#230, #231).
+- ⬆️ Dependabot non-major group (18 packages). `@tauri-apps/api` stays pinned to
+  `~2.11.x` because the Rust `tauri` crate is still 2.11.5 — the Tauri CLI
+  refuses to build on a minor mismatch (#218, #240).
+- 🔒 Dev-dependency audit gate (`pnpm audit --dev --audit-level=high`), plus
+  overrides for `undici` and `body-parser` and patched advisories
+  (happy-dom / vite / vitest / source-map-js).
+- 🧪 `fetch-bun` download now retries 504/5xx/429/408 and prefers the Node
+  extractor, which fixes the intermittent Windows failures in CI.
+- 🛡️ Dependabot updates that break builds are gated in `dependabot.yml`
+  instead of being merged and reverted (#216).
+
+**Performance / cleanup:**
+
+- ⚡ The AI engine loads lazily and vendor code is split with `manualChunks`,
+  shrinking the initial bundle.
+- 🧹 Removed an unused capability, dead imports and dead `tsconfig` excludes;
+  tightened the desktop CSP.
+- 📊 A read-only MS Store diagnostics workflow was added.
+
+---
+
 ## v0.5.1 — 2026-10-20
 
 **Release / build fixes:**
@@ -33,8 +90,6 @@ Each release is documented on **GitHub Releases**. See the full history at
 - ⬆️ `@ai-sdk/mcp` 2.x and the remaining non-major dependency updates.
 - 📦 MSIX manifest version bumped to `0.5.1.0` in lockstep.
 
-## Unreleased
-
 **API key storage — keychain only on desktop (ADR-018):**
 
 - 🔐 The desktop app **no longer writes API keys to a plain-text file**
@@ -62,6 +117,9 @@ Each release is documented on **GitHub Releases**. See the full history at
   fallback.
 - 📝 Privacy / security docs updated: desktop plaintext fallback is removed; the
   web demo documents consent-based IndexedDB storage.
+
+
+## v0.5.0 — 2026-10-15
 
 **Agent composition tiers (ADR-016):**
 
