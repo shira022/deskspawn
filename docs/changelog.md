@@ -5,6 +5,16 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.6.1 — 2026-12-06
+
+**Packaging fix:**
+
+- 📛 The Start menu / app list entry showed `shira022.DeskSpawn` (the package
+  identity) instead of the product name. `uap:VisualElements@DisplayName` is now
+  `DeskSpawn`, matching `Properties.DisplayName`. MSIX version 0.6.1.0.
+
+---
+
 ## v0.6.0 — 2026-12-01
 
 **Bundled runtime — preview works without a Node install:**
