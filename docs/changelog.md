@@ -5,6 +5,37 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.6.1 — 2026-12-06
+
+**Packaging fix:**
+
+- 📛 The Start menu / app list entry showed `shira022.DeskSpawn` (the package
+  identity) instead of the product name. `uap:VisualElements@DisplayName` is now
+  `DeskSpawn`, matching `Properties.DisplayName`. MSIX version 0.6.1.0.
+
+**Security:**
+
+- 🔒 `cross-spawn` was pinned to `^7.1.1` via pnpm overrides. The audit gate
+  started failing on the 0.6.1 branch with `GHSA-ghv9-86vm-4v8m` (critical) and
+  two high-severity Windows argument/command-injection advisories; the only
+  path was `@ai-sdk/mcp` → `cross-spawn@7.0.6`. The lockfile now resolves
+  `7.1.2` and `pnpm audit --prod --audit-level=high` reports no known
+  vulnerabilities.
+- 🔒 `ws` is pinned to `^8.23.0` for the same reason: `GHSA-37g9-w4hg-h9qr`
+  (WebSocket pong memory exhaustion) reached the dev tree via
+  `happy-dom@21.0.4` → `ws@8.22.0`. The dev audit now has no high/critical
+  findings (1 low + 1 moderate remain, below the gate).
+
+**CI:**
+
+- 🩹 The `verify-assets` job in `release.yml` failed on v0.6.0 with
+  `failed to run git: fatal: not a git repository` because the job has no
+  checkout. Its `gh release view` / `gh release edit` calls now pass
+  `-R "$GITHUB_REPOSITORY"`, so the completeness gate (and the demote-on-missing
+  path) actually runs.
+
+---
+
 ## v0.6.0 — 2026-12-01
 
 **Bundled runtime — preview works without a Node install:**
