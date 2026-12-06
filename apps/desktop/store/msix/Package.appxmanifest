@@ -38,7 +38,7 @@
       Executable="deskspawn-desktop.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="shira022.DeskSpawn"
+        DisplayName="DeskSpawn"
         Description="AI-powered app generator"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\MedTile.png"
