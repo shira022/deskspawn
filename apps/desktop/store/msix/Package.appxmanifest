@@ -13,7 +13,7 @@
   <Identity
     Name="shira022.DeskSpawn"
     Publisher="CN=44EAA9A0-7A82-4923-8FB6-B9698B129FDB"
-    Version="0.6.0.0" />
+    Version="0.6.1.0" />
 
   <Properties>
     <DisplayName>DeskSpawn</DisplayName>
@@ -38,7 +38,7 @@
       Executable="deskspawn-desktop.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="shira022.DeskSpawn"
+        DisplayName="DeskSpawn"
         Description="AI-powered app generator"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\MedTile.png"

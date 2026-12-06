@@ -1,6 +1,6 @@
 {
   "name": "deskspawn-monorepo",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "AI-powered app development platform — desktop-first, with a browser demo",
   "private": true,
   "scripts": {
@@ -35,7 +35,9 @@
      "qs": "^6.14.0",
      "proxy-addr": "^2.0.8",
      "sharp": "^0.35.5",
-     "source-map-js": "1.2.2"
+     "source-map-js": "1.2.2",
+     "cross-spawn": "^7.1.1",
+     "ws": "^8.23.0"
     }
    }
 }

@@ -279,7 +279,8 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
         run: |
           set -euo pipefail
-          names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          # This job has no checkout, so every gh call must name the repo explicitly.
+          names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           printf 'Assets on %s:\n%s\n' "$TAG" "$names"
 
           missing=()
@@ -294,7 +295,7 @@ jobs:
           if [ "${#missing[@]}" -ne 0 ]; then
             echo "::error::Release $TAG is missing: ${missing[*]} (build result: ${BUILD_RESULT})"
             # Demote so the incomplete release is not advertised as a release.
-            gh release edit "$TAG" --draft || true
+            gh release edit "$TAG" --draft -R "$GITHUB_REPOSITORY" || true
             echo "::error::Release $TAG was converted to a draft. Fix the build and re-run this workflow (workflow_dispatch, tag=$TAG)."
             exit 1
           fi
