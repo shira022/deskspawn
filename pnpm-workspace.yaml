@@ -38,3 +38,6 @@ overrides:
   # GHSA-m6qr-m48x-3xhh、< 7.1.1 に GHSA-w3gc-668g-rf8f（Windows のコマンド/引数インジェクション）。
   # @ai-sdk/mcp 経由で 7.0.6 が残存。package.json の pnpm.overrides と同内容を維持すること。
   cross-spawn: ^7.1.1
+  # High (監査対応 2026-12-06): ws < 8.23.0 に GHSA-37g9-w4hg-h9qr（自動 pong の無制限 WebSocket でメモリ枯渇）。
+  # 開発依存の happy-dom 経由で 8.22.0 が残存。package.json の pnpm.overrides と同内容を維持すること。
+  ws: ^8.23.0

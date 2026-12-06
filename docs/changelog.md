@@ -21,6 +21,10 @@ Each release is documented on **GitHub Releases**. See the full history at
   path was `@ai-sdk/mcp` → `cross-spawn@7.0.6`. The lockfile now resolves
   `7.1.2` and `pnpm audit --prod --audit-level=high` reports no known
   vulnerabilities.
+- 🔒 `ws` is pinned to `^8.23.0` for the same reason: `GHSA-37g9-w4hg-h9qr`
+  (WebSocket pong memory exhaustion) reached the dev tree via
+  `happy-dom@21.0.4` → `ws@8.22.0`. The dev audit now has no high/critical
+  findings (1 low + 1 moderate remain, below the gate).
 
 **CI:**
 
