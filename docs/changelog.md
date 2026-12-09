@@ -5,6 +5,27 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.6.2 — 2026-12-10
+
+**Brand icons:**
+
+- 🎨 **The black rounded plate is gone.** Every icon asset (app/EXE, MSIX tiles,
+  Store logo) was exported with an opaque near-black background, so Windows and
+  the Store displayed a black square. All assets are now transparent with the
+  "DS" glyph only.
+- 🌗 Glyph colour is chosen per surface because a white glyph vanishes on a white
+  Store card and a dark glyph vanishes on a dark taskbar:
+  - `StoreLogo.png` (Store listing, white card) → **dark glyph**
+  - `AppList*.png` / `MedTile*.png` / `WideTile*.png` baseline → **white glyph** (dark theme)
+  - `*_altform-lightunplated.png` variants → **dark glyph** (light theme); Windows
+    picks them per theme, including `AppList.targetsize-24_altform-lightunplated.png`
+  - `icons/icon.ico`, `icon.png`, `32x32`…`128x128@2x`, `Square*Logo` → white glyph
+- 📐 Assets stay transparent to the edge (77–97% of pixels), so no plate, frame or
+  chamfer is contributed by our files; the remaining rounded outline in the Store
+  is the Store's own icon container chrome.
+
+---
+
 ## v0.6.1 — 2026-12-06
 
 **Packaging fix:**
