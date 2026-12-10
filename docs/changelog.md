@@ -5,6 +5,24 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.6.3 — 2026-12-10
+
+**Icon — keep the black plate, drop the floating corners:**
+
+- ↩️ v0.6.2's transparent-glyph experiment is reverted: the **black rounded plate
+  with the white DS monogram is back** as the single design (no theme variants).
+- 📐 The double chamfer came from a radius mismatch. Our artwork rounded its
+  corners at **16.6%** while the Store's icon container masks at roughly **12%**,
+  so at the corners our black pulled inward and the white card showed through.
+  - App/EXE icons (`icon.ico`, `icon.png`, `Square*Logo`): plate radius **10%**
+  - MSIX tiles (`StoreLogo`, `AppList`, `MedTile`, `WideTile`): **full-bleed
+    black square** — the Store's own mask is then the only chamfer
+  - Measured against a 12% mask: gap pixels inside the mask = **0** (was 1.1% of
+    the icon area at 16.6%)
+- 🧹 The `*_altform-lightunplated` variants added in 0.6.2 are removed.
+
+---
+
 ## v0.6.2 — 2026-12-10
 
 **Brand icons:**
