@@ -1,6 +1,6 @@
 [package]
 name = "deskspawn-desktop"
-version = "0.6.3"
+version = "0.6.4"
 description = "AI-powered Windows native app development platform"
 authors = ["DeskSpawn Team"]
 edition = "2021"
