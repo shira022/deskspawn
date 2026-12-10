@@ -5,6 +5,23 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.6.4 — 2026-12-10
+
+**Icons: rounded plate everywhere in the package, square only for the Store upload.**
+
+- MSIX tiles (`StoreLogo` / `AppList` / `MedTile` / `WideTile`) are back to
+  **rounded 10% + transparent** (v0.6.3 shipped them full-bleed). Windows draws
+  packaged icons through its own ~12% rounded mask — verified on the real Start
+  menu — so a 10% plate sits fully inside the mask: no page slivers, and the
+  corners stay transparent as intended.
+- The **Store listing image** is a separate upload, not part of the package.
+  Use `deskspawn-logo-512-fullbleed.png` / `deskspawn-logo-300-fullbleed.png`
+  (opaque square): the Store applies the only rounded mask there.
+- Verified at native asset sizes: pixels with zero alpha inside a 12% mask = 0
+  for every tile.
+
+---
+
 ## v0.6.3 — 2026-12-10
 
 **Icon — keep the black plate, drop the floating corners:**
