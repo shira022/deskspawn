@@ -25,7 +25,7 @@
     "flag-icons": "^7.6.0",
     "hono": "^4.13.21",
     "html2canvas": "^1.4.1",
-    "i18next": "^26.4.6",
+    "i18next": "^27.2.11",
     "i18next-browser-languagedetector": "^8.3.1",
     "jszip": "^3.10.2",
     "lucide-react": "^0.468.0",
