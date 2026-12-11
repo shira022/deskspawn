@@ -63,6 +63,7 @@ import {
 
 import { generateText } from "ai";
 import i18n from "../lib/i18n";
+import type { ModelCompat } from "./model-capabilities";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -104,6 +105,19 @@ function mockTextWithTools(
 
 function makeAbortError(): Error {
   return Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+}
+
+function makeCompat(overrides: Partial<ModelCompat> = {}): ModelCompat {
+  return {
+    wire: "openai-chat",
+    protocol: "chat",
+    maxTokensField: "max_completion_tokens",
+    supportsTemperature: true,
+    supportsTools: true,
+    supportsReasoning: false,
+    source: "provider-default",
+    ...overrides,
+  };
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
@@ -955,6 +969,81 @@ describe("runPhase", () => {
       controller.signal,
     );
     expect(result.appliedChanges).toBe(true);
+  });
+
+  it("omits temperature from generateText when compat.supportsTemperature is false", async () => {
+    vi.mocked(generateText).mockResolvedValueOnce({
+      text: "Coded",
+      usage: { inputTokens: 1, outputTokens: 1 },
+    } as any);
+
+    await runPhase(
+      mockModel,
+      "coder",
+      makeMessages("Do work"),
+      buildTools,
+      controller.signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeCompat({ supportsTemperature: false }),
+    );
+
+    const opts = vi.mocked(generateText).mock.calls[0][0] as Record<string, unknown>;
+    expect(opts).not.toHaveProperty("temperature");
+  });
+
+  it("passes temperature: 0.2 when compat.supportsTemperature is true", async () => {
+    vi.mocked(generateText).mockResolvedValueOnce({
+      text: "Coded",
+      usage: { inputTokens: 1, outputTokens: 1 },
+    } as any);
+
+    await runPhase(
+      mockModel,
+      "coder",
+      makeMessages("Do work"),
+      buildTools,
+      controller.signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeCompat({ supportsTemperature: true }),
+    );
+
+    const opts = vi.mocked(generateText).mock.calls[0][0] as Record<string, unknown>;
+    expect(opts.temperature).toBe(0.2);
+  });
+
+  it("keeps temperature: 0.2 when no compat is passed (backward compatibility)", async () => {
+    vi.mocked(generateText).mockResolvedValueOnce({
+      text: "Coded",
+      usage: { inputTokens: 1, outputTokens: 1 },
+    } as any);
+
+    await runPhase(
+      mockModel,
+      "coder",
+      makeMessages("Do work"),
+      buildTools,
+      controller.signal,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    );
+
+    const opts = vi.mocked(generateText).mock.calls[0][0] as Record<string, unknown>;
+    expect(opts.temperature).toBe(0.2);
   });
 });
 

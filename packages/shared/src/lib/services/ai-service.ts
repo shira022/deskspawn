@@ -13,7 +13,7 @@ import type {
 import type { ProviderConfig } from "../../engine/types";
 import { resolveModelCompat } from "../../engine/model-capabilities";
 import { buildCallSettings } from "../../engine/call-settings";
-import { getModelsForProvider } from "../../lib/models-fetcher";
+import { getModelCompatHints, getModelsForProvider } from "../../lib/models-fetcher";
 
 type ProvidersModule = typeof import("../../engine/providers");
 
@@ -41,9 +41,10 @@ export class WebAiService implements AiService {
     const compat = resolveModelCompat({
       provider: cfg.provider,
       model: cfg.model,
+      catalog: getModelCompatHints(cfg.provider, cfg.model),
       override: cfg.modelCompat,
     });
-    const model = getModel(cfg);
+    const model = getModel(cfg, compat);
     // chat 経路は従来 temperature 未指定。互換層の目的は未対応パラメータの除去なので、ここでは新たに送らない。
     const callSettings = buildCallSettings(compat, {
       maxOutputTokens: cfg.maxTokens,

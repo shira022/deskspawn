@@ -532,6 +532,7 @@ export async function runWithTriage(
   isDesktop?: boolean,
   maxSteps?: number,
   manualTier?: PipelineTierLevel | null,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   // 全体タイムアウト（10分）を UI の abort signal と合成してトリアージ以降の全生成に適用する
   const triageSignal = withPipelineTimeout(signal);
@@ -557,6 +558,7 @@ export async function runWithTriage(
     level,
     tier.fixRounds,
     tier.dummyDataRegen,
+    modelCompat,
   );
 }
 
@@ -709,6 +711,7 @@ export async function runPipelineForLevel(
   triageLevel?: number,
   maxFixRounds = 0,
   dummyDataRegen = false,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   // Use the provided phase order or fall back to default
   const phases = initialPhases ?? ["planner", "coder", "verifier", "visual_qa"];
@@ -777,6 +780,7 @@ export async function runPipelineForLevel(
       language,
       isDesktop,
       maxSteps,
+      modelCompat,
     );
 
     hooks?.onPhaseEnd?.(phase, result);
@@ -895,6 +899,7 @@ export async function runPipelineForLevel(
       language,
       isDesktop,
       maxSteps,
+      modelCompat,
     );
     hooks?.onPhaseEnd?.(phase, refreshResult);
 
@@ -954,6 +959,7 @@ export function runPipeline(
   isDesktop?: boolean,
   maxSteps?: number,
   triageLevel?: number,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   return runPipelineForLevel(
     model, requestMessages, buildTools, signal, hooks, _simpleMode, language, isDesktop, maxSteps,
@@ -961,5 +967,6 @@ export function runPipeline(
     triageLevel,
     PIPELINE_TIERS[5].fixRounds,
     PIPELINE_TIERS[5].dummyDataRegen,
+    modelCompat,
   );
 }

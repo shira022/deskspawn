@@ -257,6 +257,7 @@ describe("useChatStream — パイプライン成功時の生成後処理", () =
     expect(m.initMCPClients).toHaveBeenCalledTimes(1);
     expect(m.getModel).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "openai", apiKey: "sk-test" }),
+      expect.objectContaining({ protocol: expect.any(String) }),
     );
 
     const bot = botMessage();
@@ -559,5 +560,27 @@ describe("useChatStream — 履歴の引き渡しと多重起動ガード", () =
     expect(
       useAppStore.getState().messages.filter((msg) => msg.role === "assistant"),
     ).toHaveLength(1);
+  });
+});
+
+// ── 互換解決結果のパイプラインへの引き渡し ──────────────────────────────────────
+
+describe("useChatStream — 互換解決結果をパイプラインへ届ける", () => {
+  it("resolveModelCompat の結果を runWithTriage の最後の引数として渡す", async () => {
+    await runGeneration();
+
+    expect(m.runWithTriage).toHaveBeenCalledTimes(1);
+    const triageCall = m.runWithTriage.mock.calls[0];
+    const compatArg = triageCall[triageCall.length - 1];
+
+    // getModel に渡したのと同じ互換解決結果が末尾引数として届くこと。
+    expect(compatArg).toBe(m.getModel.mock.calls[0][1]);
+    expect(compatArg).toMatchObject({
+      protocol: expect.any(String),
+      maxTokensField: expect.any(String),
+      supportsTemperature: expect.any(Boolean),
+      supportsTools: expect.any(Boolean),
+      source: expect.any(String),
+    });
   });
 });

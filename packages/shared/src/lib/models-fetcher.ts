@@ -41,14 +41,55 @@ interface ModelsDevModel {
   modalities?: { input: string[]; output: string[] };
   open_weights?: boolean;
   release_date?: string;
+  provider?: { npm?: string; shape?: string; api?: string };
 }
 
 interface ModelsDevProvider {
   name: string;
+  npm?: string;
+  api?: string;
   models: Record<string, ModelsDevModel>;
 }
 
 type ModelsDevCatalog = Record<string, ModelsDevProvider>;
+
+export interface ModelCompatHints {
+  protocol?: 'responses' | 'chat';
+  supportsReasoning?: boolean;
+  supportsTemperature?: boolean;
+}
+
+const RESPONSES_NPM_PACKAGES = new Set([
+  '@ai-sdk/openai',
+  '@ai-sdk/azure',
+  '@ai-sdk/xai',
+]);
+
+/**
+ * 既に取得済みのキャッシュだけを見る（ネットワーク取得はしない）。未取得なら undefined。
+ */
+export function getModelCompatHints(provider: string, modelId: string): ModelCompatHints | undefined {
+  if (!modelsDevCatalog) return undefined;
+
+  const key = PROVIDER_TO_MODELSDEV[provider] ?? provider;
+  const providerData = modelsDevCatalog[key];
+  const model = providerData?.models?.[modelId];
+  if (!model) return undefined;
+
+  const hints: ModelCompatHints = {};
+  const shape = model.provider?.shape;
+  if (shape === 'responses') {
+    hints.protocol = 'responses';
+  } else if (shape === 'chat-completions') {
+    hints.protocol = 'chat';
+  } else {
+    const npm = model.provider?.npm ?? providerData.npm;
+    hints.protocol = npm !== undefined && RESPONSES_NPM_PACKAGES.has(npm) ? 'responses' : 'chat';
+  }
+  if (model.reasoning !== undefined) hints.supportsReasoning = model.reasoning;
+  if (model.temperature !== undefined) hints.supportsTemperature = model.temperature;
+  return hints;
+}
 
 /**
  * Map deskspawn provider IDs to models.dev keys
