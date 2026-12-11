@@ -9,8 +9,10 @@ import type {
   GenerateTextParams,
   StreamTextParams,
   ModelInfo,
-  ProviderConfig,
 } from "@deskspawn/ai-core";
+import type { ProviderConfig } from "../../engine/types";
+import { resolveModelCompat } from "../../engine/model-capabilities";
+import { buildCallSettings } from "../../engine/call-settings";
 import { getModelsForProvider } from "../../lib/models-fetcher";
 
 type ProvidersModule = typeof import("../../engine/providers");
@@ -34,7 +36,18 @@ export class WebAiService implements AiService {
       import("ai"),
       loadProviders(),
     ]);
-    const model = getModel(config as ProviderConfig);
+    const cfg = config as ProviderConfig;
+    // compat は getModel と呼び出し設定の両方で同じ解決結果を使う。
+    const compat = resolveModelCompat({
+      provider: cfg.provider,
+      model: cfg.model,
+      override: cfg.modelCompat,
+    });
+    const model = getModel(cfg);
+    // chat 経路は従来 temperature 未指定。互換層の目的は未対応パラメータの除去なので、ここでは新たに送らない。
+    const callSettings = buildCallSettings(compat, {
+      maxOutputTokens: cfg.maxTokens,
+    });
 
     const result = await generateText({
       model,
@@ -43,6 +56,7 @@ export class WebAiService implements AiService {
         : messages) as any,
       // ai v6: maxSteps は廃止 → stopWhen: stepCountIs() でステップ上限を指定
       ...(maxSteps ? { stopWhen: stepCountIs(maxSteps) } : {}),
+      ...callSettings,
     });
 
     return result.text;
@@ -56,7 +70,18 @@ export class WebAiService implements AiService {
         import("ai"),
         loadProviders(),
       ]);
-      const model = getModel(config as ProviderConfig);
+      const cfg = config as ProviderConfig;
+      // compat は getModel と呼び出し設定の両方で同じ解決結果を使う。
+      const compat = resolveModelCompat({
+        provider: cfg.provider,
+        model: cfg.model,
+        override: cfg.modelCompat,
+      });
+      const model = getModel(cfg);
+      // chat 経路は従来 temperature 未指定。互換層の目的は未対応パラメータの除去なので、ここでは新たに送らない。
+      const callSettings = buildCallSettings(compat, {
+        maxOutputTokens: cfg.maxTokens,
+      });
 
       const result = streamText({
         model,
@@ -67,6 +92,7 @@ export class WebAiService implements AiService {
         abortSignal: signal,
         // ai v6: maxSteps は廃止 → stopWhen: stepCountIs() でステップ上限を指定
         ...(maxSteps ? { stopWhen: stepCountIs(maxSteps) } : {}),
+        ...callSettings,
       });
 
       for await (const chunk of result.textStream) {

@@ -15,6 +15,7 @@
  * Cost: ~100-200 tokens, <1 second.
  */
 import { generateText, type LanguageModel } from 'ai';
+import { buildCallSettings } from './call-settings';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -123,7 +124,8 @@ export async function triageRequest(
       abortSignal: signal,
       timeout: 30_000,  // 軽量コールなので短めのタイムアウト
       temperature: 0.1,  // Low temperature for consistent classification
-      maxOutputTokens: 100,
+      // triage は compat を持たないため、maxOutputTokens だけを共通ヘルパー経由で渡す。
+      ...buildCallSettings(undefined, { maxOutputTokens: 100 }),
     });
 
     const parsed = parseTriageResult(result.text);
