@@ -7,12 +7,12 @@
 
 import type { LanguageModel } from 'ai';
 import type { ProviderConfig } from './types';
-import { resolveModelCompat } from './model-capabilities';
+import { resolveModelCompat, type ModelCompat } from './model-capabilities';
 import { PROVIDERS } from './provider-adapters';
 
-export function getModel(config: ProviderConfig): LanguageModel {
+export function getModel(config: ProviderConfig, compat?: ModelCompat): LanguageModel {
   const { provider, model } = config;
-  const compat = resolveModelCompat({ provider, model, override: config.modelCompat });
+  const resolvedCompat = compat ?? resolveModelCompat({ provider, model, override: config.modelCompat });
   const adapter = PROVIDERS[provider];
 
   if (!adapter) {
@@ -21,5 +21,5 @@ export function getModel(config: ProviderConfig): LanguageModel {
     );
   }
 
-  return adapter.build(config, compat);
+  return adapter.build(config, resolvedCompat);
 }

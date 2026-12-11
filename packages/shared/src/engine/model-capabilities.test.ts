@@ -135,6 +135,54 @@ describe('resolveModelCompat', () => {
       source: 'provider-default',
     });
   });
+
+  it('catalog.protocol が未知モデルに効く（openai + responses）', () => {
+    const result = resolveModelCompat({
+      provider: 'openai',
+      model: 'unknown-model-xyz',
+      catalog: { protocol: 'responses' },
+    });
+    expect(result).toMatchObject({
+      protocol: 'responses', wire: 'openai-responses',
+      maxTokensField: 'max_output_tokens', source: 'catalog',
+    });
+  });
+
+  it('catalog.protocol が chat なら openai も wire と maxTokensField を揃える', () => {
+    const result = resolveModelCompat({
+      provider: 'openai',
+      model: 'unknown-model-xyz',
+      catalog: { protocol: 'chat' },
+    });
+    expect(result).toMatchObject({
+      protocol: 'chat', wire: 'openai-chat',
+      maxTokensField: 'max_completion_tokens', source: 'catalog',
+    });
+  });
+
+  it('pattern が catalog を上書きする（gpt-6-luna は responses のまま）', () => {
+    const result = resolveModelCompat({
+      provider: 'openai',
+      model: 'gpt-6-luna',
+      catalog: { protocol: 'chat' },
+    });
+    expect(result).toMatchObject({
+      protocol: 'responses', wire: 'openai-responses',
+      maxTokensField: 'max_output_tokens', source: 'pattern',
+    });
+  });
+
+  it('非 openai（anthropic）では catalog.protocol で wire が変わらない', () => {
+    const result = resolveModelCompat({
+      provider: 'anthropic',
+      model: 'claude-sonnet-4',
+      catalog: { protocol: 'responses' },
+    });
+    expect(result).toMatchObject({
+      wire: 'anthropic', protocol: 'chat',
+      maxTokensField: 'max_tokens', source: 'provider-default',
+    });
+  });
 });
 
 describe('isOpenAIReasoningEraModelId', () => {

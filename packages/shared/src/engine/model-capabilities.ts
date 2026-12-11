@@ -21,7 +21,11 @@ export interface ModelCompat {
 export interface ResolveModelCompatInput {
   provider: string;
   model: string;
-  catalog?: { supportsReasoning?: boolean; supportsTemperature?: boolean };
+  catalog?: {
+    protocol?: 'responses' | 'chat';
+    supportsReasoning?: boolean;
+    supportsTemperature?: boolean;
+  };
   override?: Partial<ModelCompat>;
 }
 
@@ -96,6 +100,18 @@ export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat 
     source: 'provider-default',
   };
 
+  // openai 系だけ catalog の protocol を wire / maxTokensField まで反映する（他は SDK の変換に任せる）。
+  if (catalog?.protocol !== undefined && (provider === 'openai' || provider === 'azure-foundry')) {
+    compat.protocol = catalog.protocol;
+    if (provider === 'openai' && catalog.protocol === 'responses') {
+      compat.wire = 'openai-responses';
+      compat.maxTokensField = 'max_output_tokens';
+    } else if (catalog.protocol === 'chat') {
+      compat.wire = 'openai-chat';
+      compat.maxTokensField = 'max_completion_tokens';
+    }
+    compat.source = 'catalog';
+  }
   if (catalog?.supportsReasoning !== undefined) {
     compat.supportsReasoning = catalog.supportsReasoning;
     compat.source = 'catalog';
@@ -105,6 +121,7 @@ export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat 
     compat.source = 'catalog';
   }
 
+  // pattern は安全側（temperature を落とす方向）にのみ倒す。
   const id = model.toLowerCase();
   if (provider === 'openai' || provider === 'azure-foundry') {
     if (isChatOnlyModelId(id)) {
@@ -115,7 +132,10 @@ export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat 
       compat.source = 'pattern';
     } else if (isOpenAIReasoningEraModelId(id)) {
       // gpt-5 前方一致では gpt-6 以降を取りこぼすためアンカー付きパターンで判定する。
-      if (provider === 'openai') compat.protocol = 'responses';
+      if (provider === 'openai') {
+        compat.protocol = 'responses';
+        compat.wire = 'openai-responses';
+      }
       compat.maxTokensField = provider === 'openai' ? 'max_output_tokens' : 'max_completion_tokens';
       compat.supportsTemperature = false;
       compat.supportsReasoning = true;

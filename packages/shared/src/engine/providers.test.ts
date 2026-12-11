@@ -82,6 +82,7 @@ import { sidecarBase, sidecarFetchWithToken } from "../lib/sidecar";
 import { providerCategories } from "../lib/constants";
 
 import type { ProviderConfig } from "./types";
+import type { ModelCompat } from "./model-capabilities";
 import type { ProviderKind } from "../types";
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
@@ -776,6 +777,27 @@ describe("getModel — capability-aware routing", () => {
     const client = lastOpenAIClient();
     expect(client.chat).toHaveBeenCalledWith("gpt-4o");
     expect(client.responses).not.toHaveBeenCalled();
+  });
+
+  it("getModel(cfg, compat) に渡した protocol が使われる", () => {
+    const compat: ModelCompat = {
+      wire: "openai-responses",
+      protocol: "responses",
+      maxTokensField: "max_output_tokens",
+      supportsTemperature: false,
+      supportsTools: true,
+      supportsReasoning: true,
+      source: "catalog",
+    };
+    const model = getModel(
+      { provider: "openai", model: "gpt-4o", apiKey: "sk-test" },
+      compat,
+    ) as any;
+
+    expect(model).toEqual({ provider: "openai-responses", modelId: "gpt-4o" });
+    const client = lastOpenAIClient();
+    expect(client.responses).toHaveBeenCalledWith("gpt-4o");
+    expect(client.chat).not.toHaveBeenCalled();
   });
 
   it("openai-compatible の transformRequestBody が max_tokens を移す", () => {
