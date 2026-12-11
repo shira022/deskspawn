@@ -11,6 +11,8 @@ import { generateText, type LanguageModel, type ToolSet } from "ai";
 import { StepManager } from "./step-limits";
 import { withRateLimitRetry } from "./retry";
 import { triageRequest } from "./triage";
+import { buildCallSettings } from "./call-settings";
+import type { ModelCompat } from "./model-capabilities";
 import { plannerPrompt } from "./system-prompts/planner";
 import { coderPrompt } from "./system-prompts/coder";
 import i18n from "../lib/i18n";
@@ -353,6 +355,7 @@ export async function runPhase(
   language?: string,
   isDesktop?: boolean,
   maxSteps?: number,
+  modelCompat?: ModelCompat,
 ): Promise<PhaseRunResult> {
   const systemPrompt = getSystemPrompt(phase, planContext, _simpleMode, language, isDesktop);
   const toolNames = getAllowedTools(phase);
@@ -386,8 +389,7 @@ export async function runPhase(
                 abortSignal: signal,
                 timeout: GENERATE_TIMEOUT_MS,
                 stopWhen: (opts) => stepManager.shouldStop(opts),
-                temperature: 0.2,
-                maxOutputTokens: 16384,
+                ...buildCallSettings(modelCompat, { temperature: 0.2, maxOutputTokens: 16384 }),
                 onStepFinish,
               }),
             signal,

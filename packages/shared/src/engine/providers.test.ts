@@ -70,6 +70,7 @@ vi.mock("../lib/sidecar", () => ({
 // ── Imports (after vi.mock — hoisted by vitest) ───────────────────────────────
 
 import { getModel } from "./providers";
+import { toMaxCompletionTokensRequestBody } from "./provider-adapters";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -201,6 +202,7 @@ describe("getModel", () => {
       name: "openai-compatible",
       baseURL: "https://my-proxy.example.com/v1",
       apiKey: "custom-key",
+      transformRequestBody: expect.any(Function),
     });
   });
 
@@ -729,5 +731,92 @@ describe("getModel — error messages name the provider and the fix", () => {
     expect(message).toContain('"unknown-provider"');
     expect(message).toMatch(/Supported:/);
     expect(message).toContain("openai-compatible");
+  });
+});
+
+// ── capability layer への配線 ──────────────────────────────────────────────────
+
+describe("getModel — capability-aware routing", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isDesktopEnvMock.mockReturnValue(false);
+  });
+
+  function lastOpenAIClient(): any {
+    const results = vi.mocked(createOpenAI).mock.results;
+    return results[results.length - 1].value;
+  }
+
+  function lastOpenAICompatibleOptions(): any {
+    const calls = vi.mocked(createOpenAICompatible).mock.calls;
+    return calls[calls.length - 1][0];
+  }
+
+  it("openai + gpt-6-luna は client.responses を選び chat は呼ばない", () => {
+    const model = getModel({
+      provider: "openai",
+      model: "gpt-6-luna",
+      apiKey: "sk-test",
+    }) as any;
+
+    expect(model).toEqual({ provider: "openai-responses", modelId: "gpt-6-luna" });
+    const client = lastOpenAIClient();
+    expect(client.responses).toHaveBeenCalledWith("gpt-6-luna");
+    expect(client.chat).not.toHaveBeenCalled();
+  });
+
+  it("openai + gpt-4o は client.chat を選び responses は呼ばない", () => {
+    const model = getModel({
+      provider: "openai",
+      model: "gpt-4o",
+      apiKey: "sk-test",
+    }) as any;
+
+    expect(model).toEqual({ provider: "openai", modelId: "gpt-4o" });
+    const client = lastOpenAIClient();
+    expect(client.chat).toHaveBeenCalledWith("gpt-4o");
+    expect(client.responses).not.toHaveBeenCalled();
+  });
+
+  it("openai-compatible の transformRequestBody が max_tokens を移す", () => {
+    getModel({
+      provider: "openai-compatible",
+      model: "gpt-6-luna",
+      apiKey: "custom-key",
+      customEndpoint: "https://proxy.example.com/v1",
+    });
+
+    const options = lastOpenAICompatibleOptions();
+    expect(options.transformRequestBody).toBeTypeOf("function");
+    expect(options.transformRequestBody({ model: "gpt-6-luna", max_tokens: 4096 })).toEqual({
+      model: "gpt-6-luna",
+      max_completion_tokens: 4096,
+    });
+  });
+
+  it("transformRequestBody は既存の max_completion_tokens を優先し max_tokens を消す", () => {
+    expect(toMaxCompletionTokensRequestBody({ max_tokens: 1, max_completion_tokens: 2 })).toEqual({
+      max_completion_tokens: 2,
+    });
+    expect(toMaxCompletionTokensRequestBody({ model: "x" })).toEqual({ model: "x" });
+  });
+
+  it("openai-compatible + denylist モデルには transform を渡さない", () => {
+    getModel({
+      provider: "openai-compatible",
+      model: "deepseek-chat",
+      apiKey: "custom-key",
+      customEndpoint: "https://proxy.example.com/v1",
+    });
+
+    expect(lastOpenAICompatibleOptions().transformRequestBody).toBeUndefined();
+  });
+
+  it("ollama / lm-studio には transform を渡さず現行 wire を維持する", () => {
+    getModel({ provider: "ollama", model: "llama3.2" });
+    expect(lastOpenAICompatibleOptions().transformRequestBody).toBeUndefined();
+
+    getModel({ provider: "lm-studio", model: "qwen2.5-7b-instruct" });
+    expect(lastOpenAICompatibleOptions().transformRequestBody).toBeUndefined();
   });
 });

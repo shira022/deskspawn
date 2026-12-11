@@ -2,6 +2,8 @@
  * @deskspawn/browser-engine — Shared types for the AI engine
  */
 
+import type { ModelCompat } from './model-capabilities';
+
 export interface ProviderConfig {
   provider: string;
   model: string;
@@ -10,6 +12,7 @@ export interface ProviderConfig {
   maxTokens?: number;
   customEndpoint?: string;
   region?: string;
+  modelCompat?: Partial<ModelCompat>;
 }
 
 export interface ModelCost {
