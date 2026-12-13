@@ -131,6 +131,7 @@ export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat 
     // それ以外（gpt-4o / gpt-4.1 / gpt-3.5 / 未知ID）も既定のまま何もしない。
     // openai は SDK がモデル世代に応じて max_tokens / max_completion_tokens を選ぶため書き換えない。
   } else if (provider === 'openai-compatible' || provider === 'azure-foundry') {
+    // gpt-5-chat 系の temperature 落としは openai のみ。互換先は実装差があるため受付可否が不明で、temperature は落とさない（非対称は意図）。
     // modern ID だけが新しいフィールドを要求する。denylist（deepseek 等）や
     // gpt-4 世代は従来どおり max_tokens を送る（Azure は gpt-4 で
     // max_completion_tokens を拒否する実績があるため一切書き換えない）。

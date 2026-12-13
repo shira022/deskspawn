@@ -198,6 +198,26 @@ describe('resolveModelCompat', () => {
     });
   });
 
+  it('google の supportsTemperature override は受け付けられ source も更新される', () => {
+    const result = resolveModelCompat({
+      provider: 'google',
+      model: 'gemini-2.5-pro',
+      override: { supportsTemperature: false },
+    });
+    expect(result.supportsTemperature).toBe(false);
+    expect(result.source).toBe('user-override');
+  });
+
+  it('anthropic の rewriteMaxTokensTo override は無視され source も更新されない', () => {
+    const result = resolveModelCompat({
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-20250514',
+      override: { rewriteMaxTokensTo: 'max_completion_tokens' },
+    });
+    expect(result.rewriteMaxTokensTo).toBeUndefined();
+    expect(result.source).not.toBe('user-override');
+  });
+
   it('azure-foundry の protocol override は無視され source も更新されない', () => {
     const result = resolveModelCompat({
       provider: 'azure-foundry',

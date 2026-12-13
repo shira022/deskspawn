@@ -17,6 +17,7 @@ export interface ProviderConfig {
   maxTokens?: number;
   customEndpoint?: string;
   region?: string;
+  /** 設定UI/永続化は後続PR。現状はプログラム経路（getModel の第2引数・テスト）からのみ供給される */
   modelCompat?: ModelCompatOverride;
 }
 
