@@ -52,7 +52,26 @@ export function toMaxCompletionTokensRequestBody(
   return rest;
 }
 
-export const PROVIDERS: Record<string, ProviderAdapter> = {
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+/** transformRequestBody 非対応のプロバイダ用: 共通の書き換え関数を fetch 層で適用する。 */
+function withMaxCompletionTokensRewrite(next: FetchLike): FetchLike {
+  return async (input, init) => {
+    if (typeof init?.body !== 'string') return next(input, init);
+    let body: Record<string, any>;
+    try {
+      body = JSON.parse(init.body) as Record<string, any>;
+    } catch {
+      return next(input, init);
+    }
+    return next(input, {
+      ...init,
+      body: JSON.stringify(toMaxCompletionTokensRequestBody(body)),
+    });
+  };
+}
+
+export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freeze({
   openai: {
     provider: 'openai',
     build(config, compat) {
@@ -205,7 +224,7 @@ export const PROVIDERS: Record<string, ProviderAdapter> = {
 
   'azure-foundry': {
     provider: 'azure-foundry',
-    build(config) {
+    build(config, compat) {
       const { apiKey, customEndpoint, model } = config;
       if (!apiKey) {
         throw new Error(
@@ -217,8 +236,17 @@ export const PROVIDERS: Record<string, ProviderAdapter> = {
           'Azure Foundry endpoint is not configured. Please enter your endpoint URL in the settings.',
         );
       }
-      const client = createAzure({ apiKey, baseURL: customEndpoint });
-      return client(model) as unknown as LanguageModel;
+      const client = createAzure({
+        apiKey,
+        baseURL: customEndpoint,
+        // allowlist だけ書き換える。gpt-4 世代は max_completion_tokens を拒否する。
+        ...(compat.rewriteMaxTokensTo === 'max_completion_tokens'
+          ? { fetch: withMaxCompletionTokensRewrite(fetch) }
+          : {}),
+      });
+      // Azure の gpt-4 世代は Responses の max_output_tokens を拒否する実績があるため、
+      // chat 経由で wire を制御する（書き換えは compat 側で allowlist に限定）。
+      return client.chat(model) as unknown as LanguageModel;
     },
   },
 
@@ -240,4 +268,4 @@ export const PROVIDERS: Record<string, ProviderAdapter> = {
       return client(model) as unknown as LanguageModel;
     },
   },
-};
+});

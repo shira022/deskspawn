@@ -112,7 +112,6 @@ function makeCompat(overrides: Partial<ModelCompat> = {}): ModelCompat {
     protocol: "chat",
     rewriteMaxTokensTo: "max_completion_tokens",
     supportsTemperature: true,
-    supportsReasoning: false,
     source: "provider-default",
     ...overrides,
   };

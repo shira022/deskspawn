@@ -138,6 +138,7 @@ describe("provider wire golden — 実 @ai-sdk クライアントの送出内容
     expect(url).toBe("https://compat.example.com/v1/chat/completions");
     expect(body.max_completion_tokens).toBe(64);
     expect(body).not.toHaveProperty("max_tokens");
+    expect(body).not.toHaveProperty("temperature");
   });
 
   it("openai-compatible + 未知名モデル → 従来の max_tokens", async () => {
@@ -151,5 +152,33 @@ describe("provider wire golden — 実 @ai-sdk クライアントの送出内容
     expect(url).toBe("https://compat.example.com/v1/chat/completions");
     expect(body.max_tokens).toBe(64);
     expect(body).not.toHaveProperty("max_completion_tokens");
+  });
+
+  it("azure-foundry + gpt-6-luna → allowlist のみ max_completion_tokens、temperature なし", async () => {
+    const { url, body } = await send({
+      provider: "azure-foundry",
+      model: "gpt-6-luna",
+      apiKey: "sk-test",
+      customEndpoint: "https://my-resource.openai.azure.com",
+    });
+
+    expect(url).toBe("https://my-resource.openai.azure.com/v1/chat/completions?api-version=v1");
+    expect(body.max_completion_tokens).toBe(64);
+    expect(body).not.toHaveProperty("max_tokens");
+    expect(body).not.toHaveProperty("temperature");
+  });
+
+  it("azure-foundry + gpt-4o → 書き換えず max_tokens と temperature を維持", async () => {
+    const { url, body } = await send({
+      provider: "azure-foundry",
+      model: "gpt-4o",
+      apiKey: "sk-test",
+      customEndpoint: "https://my-resource.openai.azure.com",
+    });
+
+    expect(url).toBe("https://my-resource.openai.azure.com/v1/chat/completions?api-version=v1");
+    expect(body.max_tokens).toBe(64);
+    expect(body).not.toHaveProperty("max_completion_tokens");
+    expect(body.temperature).toBe(0.2);
   });
 });

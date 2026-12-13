@@ -54,7 +54,6 @@ describe("triageRequest", () => {
       {
         protocol: "responses",
         supportsTemperature: false,
-        supportsReasoning: true,
         source: "pattern",
       },
     );

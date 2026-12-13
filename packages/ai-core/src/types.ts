@@ -4,10 +4,9 @@
 
 export interface ModelCompatOverride {
   protocol?: 'responses' | 'chat';
-  /** 設定時のみ、アダプタが max_tokens をこのキーへ書き換える（未設定 = 書き換えない）。 */
-  rewriteMaxTokensTo?: 'max_completion_tokens';
+  /** 設定時のみ、アダプタが max_tokens をこのキーへ書き換える。'max_tokens' は書き換えない明示値。 */
+  rewriteMaxTokensTo?: 'max_completion_tokens' | 'max_tokens';
   supportsTemperature?: boolean;
-  supportsReasoning?: boolean;
 }
 
 export interface ProviderConfig {
@@ -18,7 +17,7 @@ export interface ProviderConfig {
   maxTokens?: number;
   customEndpoint?: string;
   region?: string;
-  modelCompat?: Partial<ModelCompatOverride>;
+  modelCompat?: ModelCompatOverride;
 }
 
 export interface ModelCost {
