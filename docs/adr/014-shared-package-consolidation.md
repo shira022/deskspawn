@@ -1,57 +1,57 @@
-# ADR-014: 共有コードを packages/shared に集約（Web/Desktop 双方向の import 源を一元化）
+# ADR-014: Consolidate shared code in packages/shared
 
 ## Status
 accepted
 
 ## Context
-ADR-006 の「UI真共有」方針により、デスクトップ版は Web 版のコンポーネントを
-`@` alias（`apps/desktop/vite.config.ts` → `apps/web/src`）で import していた。
-この構成はコード重複を排除できた一方、以下の問題があった：
+Under ADR-006's "true UI sharing" policy, the desktop version imported web version components
+via the `@` alias (`apps/desktop/vite.config.ts` → `apps/web/src`).
+While this arrangement eliminated code duplication, it had the following problems:
 
-- 「デスクトップ版でも使っているコードが `apps/web/` ディレクトリにある」構造が
-  リポジトリを読む人に紛らわしい（過去にユーザーから指摘あり）
-- `apps/web/src` が「Web 専用」と「両プラットフォーム共有」の混在領域になり、
-  所有権が不明瞭
-- 既に `packages/ui`・`packages/ai-core` への部分移行が始まっていたが途中で停止
-  （`apps/web/src/components/ui/` と `packages/ui` に重複が残存）
+- The structure where "code also used by the desktop version lives in the `apps/web/` directory" is
+  confusing to people reading the repository (pointed out by the user in the past)
+- `apps/web/src` became a mixed area of "web-only" and "shared by both platforms",
+  with unclear ownership
+- Partial migration to `packages/ui` and `packages/ai-core` had already started but stopped midway
+  (duplicates remained in `apps/web/src/components/ui/` and `packages/ui`)
 
 ## Decision
-共有アプリコード（UI・チャット・AIエンジン・ストレージ・i18n・状態管理・型）を
-`packages/shared/src/` に集約し、Web 版・デスクトップ版の両方が
-`@deskspawn/shared` alias（vite/tsconfig で `packages/shared/src` を指す）経由で
-import する単一パッケージ構成へ移行する。
+Consolidate shared app code (UI, chat, AI engine, storage, i18n, state management, types) into
+`packages/shared/src/`, and migrate to a single-package structure where both the web and desktop
+versions import through the `@deskspawn/shared` alias (pointing to `packages/shared/src` in
+vite/tsconfig).
 
-- `apps/web/src` には Web 専用エントリのみ残す：
-  `main.tsx`・`App.tsx`・`index.css`・`vite-env.d.ts`・`routes/`・`test/`（9ファイル）
-- `apps/desktop/src` は従来どおり薄いラッパー（5ファイル）のまま
-- Web 専用実装（`storage-opfs`・`preview/webcontainer`）も `packages/shared` 内に同居
-  （`isDesktopEnv()` 実行時分岐で切替）。共有コンポーネントが Web 実装を直接
-  import しているため、パッケージ外部に残すと逆依存（shared → apps/web）が発生
-  するため
-- `packages/shared/src` 内の相互 import は相対パスに統一（alias 非依存で自己完結）
+- Leave only web-specific entries in `apps/web/src`:
+  `main.tsx`, `App.tsx`, `index.css`, `vite-env.d.ts`, `routes/`, `test/` (9 files)
+- `apps/desktop/src` stays a thin wrapper as before (5 files)
+- Web-specific implementations (`storage-opfs`, `preview/webcontainer`) also live inside `packages/shared`
+  (switched by the `isDesktopEnv()` runtime branch). Because shared components import the web
+  implementation directly, keeping it outside the package would create a reverse dependency
+  (shared → apps/web)
+- Mutual imports within `packages/shared/src` are unified to relative paths (self-contained, alias-independent)
 
-### 移行の詳細
-- `git mv` で `apps/web/src/{components,engine,hooks,lib,locales,store,types}` を
-  `packages/shared/src/` へ移動（115ファイル）
-- shared 内の `@/` import を相対パスに機械変換（226箇所）
-- web/desktop の `vite.config.ts`・`tsconfig*.json` に `@deskspawn/shared` alias 追加
-- `eslint.config.js` をリポジトリルートへ移動（shared も lint 対象に。
-  React アプリ / sidecar の2セクション構成）
-- vitest の include を `packages/shared/src/**` に拡張（テストはコードの隣に移動）
-- Tailwind の `@source` を `packages/shared/src` に向ける（両アプリの index.css）
-- `packages/shared/package.json` 新設（依存は web から移動）
+### Migration details
+- Moved `apps/web/src/{components,engine,hooks,lib,locales,store,types}` to
+  `packages/shared/src/` with `git mv` (115 files)
+- Mechanically converted `@/` imports inside shared to relative paths (226 places)
+- Added the `@deskspawn/shared` alias to `vite.config.ts` and `tsconfig*.json` for web/desktop
+- Moved `eslint.config.js` to the repository root (so shared is also linted.
+  Two-section structure: React app / sidecar)
+- Extended vitest's include to `packages/shared/src/**` (tests moved next to the code)
+- Pointed Tailwind's `@source` at `packages/shared/src` (both apps' index.css)
+- Added `packages/shared/package.json` (dependencies moved from web)
 
 ## Consequences
-- ✅ `apps/web/src` = Web 専用エントリ、`packages/shared` = 共有コード、と所有権が明確
-- ✅ ドキュメント（README Who-uses-what）が嘘を言わなくなる
-- ✅ `packages/ui` との重複問題は解消の下地ができた（shared 内に同居するため）
-- ⚠️ `@` alias（`apps/web/src`）と `@deskspawn/shared` の2系統が残る
-  （web エントリ内の相互参照は `@`、共有コードは `@deskspawn/shared`）
-- ⚠️ Web 専用実装（storage-opfs / webcontainer）が「shared 内の web 専用コード」と
-  して同居するため、パッケージ名と実態の厳密一致はしない
-  （逆依存回避のための意図的妥協）
-- ⚠️ 大規模な import 書き換えのため、レビュー時は tsc/vitest/build/eslint の
-  全ゲート + E2E で確認する
+- ✅ Ownership is clear: `apps/web/src` = web-specific entries, `packages/shared` = shared code
+- ✅ Documentation (README Who-uses-what) no longer says things that are untrue
+- ✅ The groundwork for resolving the duplication with `packages/ui` is in place (since it lives inside shared)
+- ⚠️ Two systems remain: the `@` alias (`apps/web/src`) and `@deskspawn/shared`
+  (cross-references within web entries use `@`, shared code uses `@deskspawn/shared`)
+- ⚠️ Web-specific implementations (storage-opfs / webcontainer) live alongside as "web-only code
+  inside shared", so the package name and reality do not match exactly
+  (a deliberate compromise to avoid reverse dependencies)
+- ⚠️ Because of the large-scale import rewrite, review must confirm with all gates:
+  tsc/vitest/build/eslint + E2E
 
 ## Supersedes
-- （なし。ADR-006 の UI真共有方針を維持したまま、共有コードの所在を変更するもの）
+- (None. This changes where shared code lives while keeping ADR-006's true UI sharing policy)

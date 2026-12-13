@@ -1,26 +1,26 @@
-# ADR-009: 管理データのハイブリッド化（JSON + SQLite）
+# ADR-009: Hybrid management data (JSON plus SQLite)
 
 ## Status
 accepted
 
 ## Context
-デスクトップ版の管理データ（プロジェクト一覧・設定・チャット履歴）の保存形式を検討した。Web版はすべてIndexedDBに保存していたが、デスクトップ版では実ファイル前提（ADR-008）のため、保存形式の一本化が必要だった。チャット履歴は量的に増大し、JSONファイル単体では読み書きコストと破損リスクが高まる。
+We considered the storage format for the desktop version's management data (project list, settings, chat history). The web version saved everything in IndexedDB, but the desktop version assumes real files (ADR-008), so a unified storage format was needed. Chat history grows in volume, and a single JSON file raises read/write cost and corruption risk.
 
 ## Decision
-管理データを用途に応じて**ハイブリッドで保存**する。
+**Save management data in a hybrid form** according to purpose.
 
-| データ | 形式 | 場所 |
+| Data | Format | Location |
 |---|---|---|
-| プロジェクト一覧 | JSON | `~/deskspawn/projects/projects.json` |
-| アプリ設定 | JSON | `~/deskspawn/config/config.json` |
-| チャット履歴 | **SQLite**（プロジェクトごと） | `~/deskspawn/projects/<id>/.deskspawn/chat.db` |
+| Project list | JSON | `~/deskspawn/projects/projects.json` |
+| App settings | JSON | `~/deskspawn/config/config.json` |
+| Chat history | **SQLite** (per project) | `~/deskspawn/projects/<id>/.deskspawn/chat.db` |
 
-- チャットDBはRustが管理（`engine/storage.rs`、sqlx + SQLite、WALモード）
-- フロントはRust IPC経由で `get_chat_history` / `append_chat_message` を呼ぶ
-- APIキーは変更なしでOSキーチェーン（Windows Credential Manager）に保存
+- The chat DB is managed by Rust (`engine/storage.rs`, sqlx + SQLite, WAL mode)
+- The front end calls `get_chat_history` / `append_chat_message` via Rust IPC
+- API keys are unchanged and stored in the OS keychain (Windows Credential Manager)
 
 ## Consequences
-- チャット履歴の追加・取得がSQLの利点（インデックス・増分INSERT）で効率化
-- プロジェクトごとにDBが自己完結し、削除時はディレクトリごと消すだけ
-- 一覧・設定は人間可読なJSONで、バックアップ・手動編集が容易
-- Rust側にDB管理層が加わるため、`engine/storage.rs` の責務が明確化
+- Adding to and fetching chat history is made efficient by SQL's strengths (indexes, incremental INSERT)
+- The DB for each project is self-contained, so deletion is just removing the directory
+- The list and settings are human-readable JSON, making backup and manual editing easy
+- A DB management layer is added on the Rust side, clarifying the responsibility of `engine/storage.rs`

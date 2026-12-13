@@ -1,8 +1,13 @@
-# add-language — Multi-Language Support Addition
+---
+name: add-language
+description: Adds a new display language to the product across the language registry, UI translations, template strings, system prompts and documentation. Use when DeskSpawn must support one more UI language.
+license: MIT
+metadata:
+  version: "2.0.0"
+  category: product
+---
 
-> **Context Note**: This skill governs DeskSpawn (the tool) development — a React + TypeScript app with i18next-based internationalization. It details every file that must be modified when adding a new UI language.
->
-> This skill is designed for AI agent or human execution. Follow the steps **in order**. Each step has a validation check.
+# add-language — Multi-Language Support Addition
 
 ## Purpose
 

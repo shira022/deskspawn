@@ -1,7 +1,13 @@
-# fix — Review-Driven Fix Implementation
+---
+name: fix
+description: Implements review findings in a session separate from the reviewer and loops back through verification and review. Use when a review report contains issues to resolve.
+license: MIT
+metadata:
+  version: "2.0.0"
+  category: quality
+---
 
-> **Context Note**: These skills govern DeskSpawn (the tool) development — a Tauri v2 + React + TypeScript app. They **do not** apply to the generated web apps (which are pure Vite + React + TypeScript, no Rust/Tauri). Code generation for user apps is handled by the sidecar AI system prompt, not these skills.
->
+# fix — Review-Driven Fix Implementation
 
 ## Purpose
 

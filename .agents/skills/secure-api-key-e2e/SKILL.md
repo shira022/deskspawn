@@ -1,172 +1,173 @@
 ---
 name: secure-api-key-e2e
-version: 1.0.0
-category: testing
-tags: [e2e, api-key, security, leakage, deskpawn]
-description: >
-  DeskSpawn デスクトップ版の実API E2E（実際のプロバイダーに接続して
-  チャット応答・プレビュー生成・チェックポイント保存まで検証）を
-  セキュアに実行する手順。実APIキーの漏洩対策・自己責任・後始末を
-  チェックリスト化する（ADR-015 準拠）。
+description: Runs the desktop E2E suite against a real provider API (chat response, preview generation, checkpoint saves) without leaking the key, using a test-only keychain service. Use when validating real generation flows end to end.
+license: MIT
 metadata:
-  version: "1.0.0"
-  depends_on: [test-policy]
+  version: "2.0.0"
+  category: testing
 ---
 
-# Secure API-Key E2E
+# Secure API-key E2E
 
-## 役割
+Verifies the real generation flow (chat response → preview → checkpoints) with a real provider key
+while keeping the key, the cost and the cleanup under the developer's control. Follows ADR-015.
 
-> **English:** Safely run the real-API desktop E2E (chat response → preview →
-> checkpoints) without leaking the real API key. Follows ADR-015.
->
-> 実APIキーを使って DeskSpawn の実生成フローを検証する際の
-> セキュリティ手順。キーの漏洩・コスト・後始末を開発者自己責任で
-> 厳格に管理する。
+## Preconditions (self-responsibility is explicit)
 
-## 前提（自己責任の明文化）
+- Real-API E2E (`DESKSPAWN_E2E_REAL=1`) is the **developer's own responsibility**.
+- The key is stored in the OS keychain, the same path production uses. Storing and deleting it is on
+  the developer.
+- Cost and leak risk are also the developer's. **Real APIs are never allowed in CI** — CI uses dummies.
+- Prefer a rate-limited or low-quota key. Never use a production key.
 
-- 実API E2E（`DESKSPAWN_E2E_REAL=1`）は**開発者自己責任**。
-- OS キーチェーンに API キーを保存する前提（本番と同じ経路）。
-  保存も削除も開発者に委ねる。
-- コスト・漏洩リスクも開発者責任。**CI では絶対に実API 不可**（ダミーのみ）。
-- レート制限・低割当キーを推奨。本番キーは使わない。
-
-## ステップ
-
-### 1. 準備（漏洩対策）
+## Step 1 — Prepare (leak-proof setup)
 
 ```bash
 cd <deskspawn-repo>
-cp .env.example .env        # gitignore 済み・コミットされない
-# .env に設定:
+cp .env.example .env        # git-ignored, never committed
+# in .env:
 #   DESKSPAWN_E2E_REAL=1
 #   DESKSPAWN_API_KEY=<key>
 #   DESKSPAWN_E2E_PROVIDER=custom
 #   DESKSPAWN_E2E_ENDPOINT=<endpoint>
 #   DESKSPAWN_E2E_MODEL=<model>
-#   DESKSPAWN_TEST_RESET=1   # E2E が実データ削除するためのガード
-#   DESKSPAWN_KEYCHAIN_SERVICE=com.deskspawn.e2e   # E2E は必須（実APIでも実キーはテスト専用キーチェーンへ）
-set -a; source .env; set +a   # シェル履歴に残さず読み込む
+#   DESKSPAWN_TEST_RESET=1   # guard that lets the E2E delete real data
+#   DESKSPAWN_KEYCHAIN_SERVICE=com.deskspawn.e2e   # required: the real key goes to a test-only keychain
+set -a; source .env; set +a   # load without leaving the key in shell history
 ```
 
-注意:
-- キーをシェルに直接打たない（履歴に残る）。
-- `.env` は gitignore 済みだが、誤ってステージしないよう `git status` で確認。
-- **アプリを `DESKSPAWN_KEYCHAIN_SERVICE=com.deskspawn.e2e` 付きで起動してから** Playwright を実行する
-  （beforeAll ガードが keyring service を検証・違反は abort。実APIモードでも実キーは
-  テスト専用キーチェーンに保存され、本番 com.deskspawn は汚れない）。
+Notes:
 
-### 2. 実行
+- Never type the key directly into a shell — it lands in history.
+- `.env` is git-ignored, but check `git status` so it never gets staged.
+- **Start the app with `DESKSPAWN_KEYCHAIN_SERVICE=com.deskspawn.e2e` before running Playwright.** The
+  `beforeAll` guard invokes `get_keyring_service()` and aborts the run when the service is not the
+  test-only one, so even in real-API mode the key never touches the production `com.deskspawn` entry.
+
+## Step 2 — Run
 
 ```bash
 pnpm test:e2e:real
 # = playwright test e2e/desktop.spec.ts && node scripts/clean-test-results.mjs
 ```
 
-`test:e2e:real` は:
-- **desktop.spec.ts 限定**（web.spec.ts は CDP 不要で失敗するため）
-- 実行後に **test-results/・playwright-report/ を自動削除**（漏洩対策）
+`test:e2e:real`:
 
-`playwright.config.ts` は `DESKSPAWN_E2E_REAL=1` 時 **trace を自動オフ**（キー/プロンプトが trace.zip に残らない）。
+- runs **desktop.spec.ts only** (web.spec.ts needs a CDP server and fails without one);
+- deletes `test-results/` and `playwright-report/` afterwards (leak prevention).
 
-### 3. 実アプリ生成のフル動作検証（開発者エージェント向け）
+`playwright.config.ts` turns **tracing off automatically** when `DESKSPAWN_E2E_REAL=1`, so keys and
+prompts never end up in `trace.zip`.
 
-E2E は hello 応答まで（プロバイダー疎通）だが、**実アプリの生成 → プレビュー → チェックポイント**は
-以下のスクリプトで検証する。**開発者の明示依頼時のみ実行**すること。
+## Step 3 — Full generate → preview → checkpoint verification
+
+The E2E above stops at a hello response (provider connectivity). Real app generation is verified with
+the script below, **only when the developer asks for it explicitly**.
 
 ```bash
-# デフォルト: ToDo アプリを作成（固定）
+# default: create a ToDo app (fixed prompt)
 node scripts/verify-generate-app.mjs
 
-# プロンプトを指定（開発者の要望に応じて変更可能）
-node scripts/verify-generate-app.mjs "予定管理アプリを作成"
+# custom prompt
+node scripts/verify-generate-app.mjs "Create a scheduling app"
 
-# 検証後に生成アプリを自動クリーンアップ（registry + ディレクトリ削除）
+# clean up the generated app afterwards (registry + directory)
 node scripts/verify-generate-app.mjs --cleanup
 ```
 
-出力（JSON）:
+Output (JSON):
+
 ```json
 {
   "ok": true, "appId": "app-xxx", "appName": "Verify-123456",
-  "prompt": "ToDoアプリを作成して",
+  "prompt": "Create a ToDo app",
   "aiResponded": true, "codeGenerated": true,
   "checkpoints": 1, "previewRendered": true, "elapsedMs": 50000
 }
 ```
 
-- **実行前にアプリを1インスタンスで起動**すること（多重起動はプレビュー競合で
-  「Project has no package.json」の誤エラーになる — 実績 2026-08-21）
-- 生成には数分・実コストがかかる。モデル応答が不安定な場合は再実行する。
+- Start **exactly one** app instance first — two instances fight over the preview sidecar and produce a
+  bogus `Project has no package.json` error.
+- Generation takes minutes and costs real money. Re-run if a model response stalls.
 
-### 4. 後始末（開発者責任）
+## Step 4 — Cleanup (developer responsibility)
 
-1. **キーチェーンから実キーを削除**する:
-   - Windows: コントロールパネル → 資格情報マネージャー → Windows 資格情報 → **`com.deskspawn.e2e`** エントリを削除
-     （E2E は必ずテスト専用キーチェーンに保存される。本番 `com.deskspawn` には無い）
-   - または app の AI 設定でキーを削除
-2. **生成されたテストアプリ**を削除（registry + ディレクトリ）or ダミーモードの E2E でリセット。
-3. `test-results/`・`playwright-report/` が無いことを確認（クリーンスクリプト clean-test-results.mjs が自動クリーン済み）。
-4. `.env` からキーを取り除く（不要なら .env 自体を削除）。
+1. **Delete the key from the keychain**:
+   - Windows: Control Panel → Credential Manager → Windows Credentials → remove the
+     **`com.deskspawn.e2e`** entry (the E2E always writes to the test-only service, never to the
+     production `com.deskspawn`).
+   - Or delete the key in the app's AI settings.
+2. **Delete the generated test app** (registry entry + directory) or reset with a dummy-mode E2E run.
+3. Confirm `test-results/` and `playwright-report/` are gone (`clean-test-results.mjs` removes them).
+4. Remove the key from `.env` (delete the file if you no longer need it).
 
-### 5. 検証（寄生キーの監査）
+## Step 5 — Audit
 
 ```bash
-# リポジトリ内に実キー形式が残っていないか
+# no real-key shapes left in the repository
 grep -rnE 'sk-(proj|ant|test)|AIza[0-9A-Za-z_-]{30,}|gsk_' e2e/ scripts/ docs/ .env.example
-# git ステージングに .env が混ざってないか
+# .env not staged
 git status --short | grep -i '\.env'
 ```
 
 ## Pitfalls
 
-- **verify-generate-app.mjs の `--cleanup` で `window` を Node コンテキストから参照しない**（実績 2026-08-22: `ReferenceError: window is not defined` で cleanup が常に失敗していた — 握りつぶされて `cleanedUp: false` になるだけ）。`__TAURI_INTERNALS__`・`__DESKSPAWN_SIDECAR_PORT__` は必ず `page.evaluate` 内で参照する
-- `pnpm test:e2e`（real でない方）は web.spec.ts も実行し、CDP サーバー不在で失敗する → **実API は必ず `pnpm test:e2e:real`**。
-- 平文ファイル（credentials.json）への**書き込みは廃止**（ADR-018）。既存の平文キーは読み取り時に OS キーチェーンへ自動移行され、移行に失敗した場合のみ平文が残る（挙動は変化しない）。**キーチェーンが利用できない環境では保存自体がエラー**になる。残存平文は UI の「平文ファイルを削除」から明示削除できる。
-- trace が `retain-on-failure` のままだと失敗時にキー/プロンプトが残る → 実API 時は config が自動オフにするが、手動実行する場合は `--trace off` を付ける。
-- **多重起動禁止**: deskspawn-desktop を2つ以上起動すると、プレビュー（サイドカー）が競合し
-  「Project has no package.json」等の誤エラーになる。必ず `Get-Process deskspawn-desktop` で
-  1つのみ確認してから実行（実績 2026-08-21）。
-- **プレビュー起動タイミング**: 生成中（package.json 未生成）にプレビュー boot が失敗しても、
-  PreviewPanel は生成完了後に**自動再試行**する（2026-08-21 修正）。それでもエラーが残る場合は
-  アプリ再起動 or プレビュー再試行ボタン。
-- **実API の応答は不安定**: モデルによって応答なし/長遅延がある（レート制限・一時不調）。
-  スクリプトがタイムアウトしたら再実行する（実コストは発生）。
+- **Never reference `window` from the Node context in `verify-generate-app.mjs --cleanup`.** Doing so
+  throws `ReferenceError: window is not defined`, cleanup silently reports `cleanedUp: false`, and the
+  failure is swallowed. `__TAURI_INTERNALS__` and `__DESKSPAWN_SIDECAR_PORT__` must be read inside
+  `page.evaluate`.
+- `pnpm test:e2e` (without `:real`) also runs web.spec.ts and fails without a CDP server — **always use
+  `pnpm test:e2e:real`** for real APIs.
+- Plaintext credential files are deprecated (ADR-018): existing plaintext keys migrate to the OS
+  keychain on read, and remain only if migration fails. When the keychain is unavailable, saving
+  fails outright. Leftover plaintext can be removed from the UI.
+- With `retain-on-failure` tracing, a failed run keeps keys and prompts. The config disables tracing in
+  real-API mode; if you run it by hand, pass `--trace off`.
+- **No multiple instances.** Two `deskspawn-desktop` processes race on the preview sidecar
+  (`Project has no package.json`, etc.). Confirm a single process with
+  `Get-Process deskspawn-desktop` before running.
+- **Preview boot timing**: if preview boot fails while generation is still running (no `package.json`
+  yet), PreviewPanel retries automatically once generation finishes. If the error persists, restart the
+  app or press retry.
+- **Real-API responses are flaky**: rate limits and transient provider issues cause stalls. Re-run
+  after a timeout (it costs money again).
 
-## クリーンアップ（検証完了の定義に含める）
+## Cleanup is part of "done"
 
-実API検証は **生成 → 確認 → 適切な後始末**までが完了（2026-08-21 ユーザー要件として確定）。
-生成アプリが実データに残ったままは「未完了」扱い。
+A real-API verification is complete only after generate → confirm → clean up. Leaving a generated app
+in real data counts as unfinished work.
 
-- `verify-generate-app.mjs --cleanup` で生成アプリを自動削除（sidecar `/api/preview/stop` → `delete_app` IPC の順・プレビューがファイルをロックするため）。
-- 手動検証が溜まったら **apps.json の registry と `apps/app-*` ディレクトリを突き合わせて残骸を確認**:
-  - registry に無い**孤立ディレクトリ**は UI から消せない → 直接削除。
-  - config.json の `currentApp` も None にリセット（`delete_app` は 2026-08-21 から削除対象が currentApp の場合自動クリアするよう修正済みだが、手動削除分は手で直す）。
-- プレビュープロセス（bun/node/vite）が node_modules をロックし remove が失敗する → 先に停止。
-- 削除前に apps.json・config.json のバックアップを /tmp に取る。
+- `verify-generate-app.mjs --cleanup` removes the generated app (sidecar `/api/preview/stop` first, then
+  the `delete_app` IPC — the preview holds file locks).
+- Periodically reconcile `apps.json` against `apps/app-*`: an **orphan directory** with no registry
+  entry cannot be removed from the UI, so delete it directly. Reset `currentApp` in `config.json` too
+  (`delete_app` clears it automatically since 2026-08-21 for its own deletions; manual deletions need
+  a manual fix).
+- Preview processes (bun/node/vite) lock `node_modules` and break removal — stop them first.
+- Back up `apps.json` and `config.json` before deleting anything.
 
-## キーチェーン分離（テスト専用 service を推奨）
+## Keychain separation
 
-- 実API E2E は `DESKSPAWN_KEYCHAIN_SERVICE=com.deskspawn.e2e` で起動し、**テスト専用キーチェーン**に保存する（2026-08-21 ユーザー合意）。
-  - 本番キーチェーン（com.deskspawn）を汚さず、既存の実キーを上書きしない。
-  - アプリの保存挙動は service 名が違うだけなので実使用検証として十分。
-  - 実キーの保存・削除は開発者に委ねる（ADR-015）。テスト後は `com.deskspawn.e2e` のキーチェーンエントリ削除を案内。
-- E2E beforeAll で `get_keyring_service()` を invoke し `com.deskspawn.e2e` でなければ**テスト全体を中止**（ガード・実API モードも本番 service は許可しない）。
+- Real-API E2E runs with `DESKSPAWN_KEYCHAIN_SERVICE=com.deskspawn.e2e` and stores the key in a
+  **test-only keychain**: the production entry is never overwritten, the save path is otherwise
+  identical, and the run is still a valid exercise of real behaviour. Key creation and deletion stay
+  with the developer (ADR-015); remove the `com.deskspawn.e2e` entry afterwards.
+- `beforeAll` aborts the whole run unless the keyring service is `com.deskspawn.e2e` — production
+  service is refused in both dummy and real modes.
 
-## プロバイダー別の .env（エンドポイント要否）
+## Provider-specific `.env` requirements
 
-| プロバイダー | endpoint | 備考 |
+| Provider | endpoint | Notes |
 |---|---|---|
-| openai / anthropic / google | ❌ 不要 | provider + api_key + model のみ |
-| openai-compatible | ✅ 必須 | api_key も必須 |
-| azure-foundry | ✅ 必須 | api_key も必須 |
-| ollama / lm-studio | 任意 | api_key 不要（既定 localhost:11434 / 1234/v1） |
-| aws-bedrock / gcp-vertexai | ❌ 不要 | **region** 必須 |
+| openai / anthropic / google | not needed | provider + api_key + model only |
+| openai-compatible | required | api_key required too |
+| azure-foundry | required | api_key required too |
+| ollama / lm-studio | optional | no api_key (defaults localhost:11434 / 1234/v1) |
+| aws-bedrock / gcp-vertexai | not needed | **region** required |
 
-## 参照
+## References
 
 - `docs/adr/015-real-api-e2e-self-responsibility.md`
-- `docs/user-flow-spec.md` — Real-API E2E 節
-- `test-policy` スキル — シークレット・セキュリティ原則
+- `docs/user-flow-spec.md` — Real-API E2E section
+- `test-policy` skill — secrets and security principles
 - `CONTRIBUTING.md` — E2E modes

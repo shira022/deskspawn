@@ -1,7 +1,13 @@
-# merge — GitFlow Merge & Branch Management
+---
+name: merge
+description: Executes GitFlow merges: feature branches into develop after CI, develop into main behind a human gate, with branch cleanup and version bumps. Use when all gates passed or a release is cut.
+license: MIT
+metadata:
+  version: "2.0.0"
+  category: delivery
+---
 
-> **Context Note**: These skills govern DeskSpawn (the tool) development — a Tauri v2 + React + TypeScript app. They **do not** apply to the generated web apps (which are pure Vite + React + TypeScript, no Rust/Tauri). Code generation for user apps is handled by the sidecar AI system prompt, not these skills.
->
+# merge — GitFlow Merge & Branch Management
 
 ## Purpose
 
@@ -98,26 +104,26 @@ The Orchestrator handles verification and PR creation. The human reviews and cli
 ✅ Full integration verify passes on develop HEAD (run verify skill on develop)
 ✅ No open review reports with changes_requested against any included feature
 ✅ Version consistency check passes on develop HEAD: `node scripts/check-versions.mjs`
-   (全パッケージ単一バージョン方針 — タグvX.Y.Zとアプリ内全箇所の一致を確認)
+   (single-version policy — the vX.Y.Z tag must match every in-app version)
 ```
 
 #### Version Bump (MUST run before tagging)
 
-DeskSpawnは**全パッケージ単一バージョン方針**（SemVer 3桁 + ビルドメタデータ `+build.YYYYMMDD` はタグ/ファイル名に含めない）。リリース時:
+DeskSpawn uses a **single version across every package** (three-part SemVer; build metadata `+build.YYYYMMDD` never appears in the tag or file names). On release:
 
 ```bash
-# 1. 新しいバージョンを全箇所に適用
-python3 scripts/set-version.py <new-version>   # 例: 0.4.1
-node scripts/check-versions.mjs <new-version>  # 全箇所一致を確認（FAILなら中止）
+# 1. apply the new version everywhere
+python3 scripts/set-version.py <new-version>   # e.g. 0.4.1
+node scripts/check-versions.mjs <new-version>  # confirm every location matches (abort on FAIL)
 
-# 2. バージョン変更をコミットして develop に含める
+# 2. commit the version change so develop carries it
 git add package.json apps/*/package.json packages/*/package.json \
         apps/desktop/src-tauri/tauri.conf.json apps/desktop/src-tauri/Cargo.toml \
         apps/desktop/src-tauri/Cargo.lock
 git commit -m "chore: bump version to <new-version>"
 ```
 
-**⚠️ バージョン整合性はタグ作成の必須条件**。過去にGitHubタグ(v0.4.0)とアプリ内バージョン(0.2.0)の不一致を発生させた実績がある。`check-versions.mjs` がFAILの状態でタグを作成してはならない。
+**⚠️ Version consistency is a precondition for tagging**. A GitHub tag (v0.4.0) has previously diverged from the in-app version (0.2.0). Never create a tag while `check-versions.mjs` fails.
 
 #### Orchestrator Execution
 
