@@ -2,6 +2,13 @@
  * @deskspawn/ai-core — Shared types for the AI engine
  */
 
+export interface ModelCompatOverride {
+  protocol?: 'responses' | 'chat';
+  maxTokensField?: 'max_output_tokens' | 'max_completion_tokens' | 'max_tokens';
+  supportsTemperature?: boolean;
+  supportsReasoning?: boolean;
+}
+
 export interface ProviderConfig {
   provider: string;
   model: string;
@@ -10,6 +17,7 @@ export interface ProviderConfig {
   maxTokens?: number;
   customEndpoint?: string;
   region?: string;
+  modelCompat?: Partial<ModelCompatOverride>;
 }
 
 export interface ModelCost {

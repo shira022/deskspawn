@@ -16,6 +16,7 @@
  */
 import { generateText, type LanguageModel } from 'ai';
 import { buildCallSettings } from './call-settings';
+import type { ModelCompat } from './model-capabilities';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -99,12 +100,14 @@ Keep reasons short (max 50 chars), user-facing. Level must be an integer from 1 
  * @param messages - Conversation messages (uses only the last user message)
  * @param model - Language model instance (same as main, but minimal tokens)
  * @param signal - Optional abort signal (Stop ボタン / 全体タイムアウトで生成を中断)
+ * @param compat - 解決済みのモデル互換設定（temperature 非対応モデルでは落とす）
  * @returns Triage decision with level (1–5) and user-facing reason
  */
 export async function triageRequest(
   messages: Array<Record<string, unknown>>,
   model: LanguageModel,
   signal?: AbortSignal,
+  compat?: ModelCompat,
 ): Promise<TriageResult> {
   // Extract the last user message for triage
   const lastUserMsg = findLastUserMessage(messages);
@@ -123,9 +126,7 @@ export async function triageRequest(
       messages: [{ role: 'user', content: lastUserMsg }],
       abortSignal: signal,
       timeout: 30_000,  // 軽量コールなので短めのタイムアウト
-      temperature: 0.1,  // Low temperature for consistent classification
-      // triage は compat を持たないため、maxOutputTokens だけを共通ヘルパー経由で渡す。
-      ...buildCallSettings(undefined, { maxOutputTokens: 100 }),
+      ...buildCallSettings(compat, { temperature: 0.1, maxOutputTokens: 100 }),
     });
 
     const parsed = parseTriageResult(result.text);

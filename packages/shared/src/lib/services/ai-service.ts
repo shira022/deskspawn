@@ -10,7 +10,6 @@ import type {
   StreamTextParams,
   ModelInfo,
 } from "@deskspawn/ai-core";
-import type { ProviderConfig } from "../../engine/types";
 import { resolveModelCompat } from "../../engine/model-capabilities";
 import { buildCallSettings } from "../../engine/call-settings";
 import { getModelsForProvider } from "../../lib/models-fetcher";
@@ -31,19 +30,18 @@ function loadProviders(): Promise<ProvidersModule> {
 
 export class WebAiService implements AiService {
   async generateText(params: GenerateTextParams): Promise<string> {
-    const { messages, config, systemPrompt, maxSteps } = params;
+    const { messages, config: cfg, systemPrompt, maxSteps } = params;
     const [{ generateText, stepCountIs }, { getModel }] = await Promise.all([
       import("ai"),
       loadProviders(),
     ]);
-    const cfg = config as ProviderConfig;
     // compat は getModel と呼び出し設定の両方で同じ解決結果を使う。
     const compat = resolveModelCompat({
       provider: cfg.provider,
       model: cfg.model,
       override: cfg.modelCompat,
     });
-    const model = getModel(cfg);
+    const model = getModel(cfg, compat);
     // chat 経路は従来 temperature 未指定。互換層の目的は未対応パラメータの除去なので、ここでは新たに送らない。
     const callSettings = buildCallSettings(compat, {
       maxOutputTokens: cfg.maxTokens,
@@ -63,21 +61,20 @@ export class WebAiService implements AiService {
   }
 
   async streamText(params: StreamTextParams): Promise<void> {
-    const { messages, config, systemPrompt, onChunk, onError, signal, tools, maxSteps } = params;
+    const { messages, config: cfg, systemPrompt, onChunk, onError, signal, tools, maxSteps } = params;
 
     try {
       const [{ streamText, stepCountIs }, { getModel }] = await Promise.all([
         import("ai"),
         loadProviders(),
       ]);
-      const cfg = config as ProviderConfig;
       // compat は getModel と呼び出し設定の両方で同じ解決結果を使う。
       const compat = resolveModelCompat({
         provider: cfg.provider,
         model: cfg.model,
         override: cfg.modelCompat,
       });
-      const model = getModel(cfg);
+      const model = getModel(cfg, compat);
       // chat 経路は従来 temperature 未指定。互換層の目的は未対応パラメータの除去なので、ここでは新たに送らない。
       const callSettings = buildCallSettings(compat, {
         maxOutputTokens: cfg.maxTokens,

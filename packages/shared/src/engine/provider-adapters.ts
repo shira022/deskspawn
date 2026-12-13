@@ -52,6 +52,23 @@ export function toMaxCompletionTokensRequestBody(
   return rest;
 }
 
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+function withMaxCompletionTokensFetch(fetchImpl?: FetchLike): FetchLike {
+  return async (input, init) => {
+    const nextFetch = fetchImpl ?? globalThis.fetch;
+    let body: Record<string, any> | undefined;
+    if (typeof init?.body === "string" && init.body.includes('"max_tokens"')) {
+      try {
+        body = toMaxCompletionTokensRequestBody(JSON.parse(init.body) as Record<string, any>);
+      } catch {
+        body = undefined;
+      }
+    }
+    return nextFetch(input, body ? { ...init, body: JSON.stringify(body) } : init);
+  };
+}
+
 export const PROVIDERS: Record<string, ProviderAdapter> = {
   openai: {
     provider: 'openai',
@@ -62,7 +79,13 @@ export const PROVIDERS: Record<string, ProviderAdapter> = {
           'OpenAI API key is not configured. Please enter your API key in the settings.',
         );
       }
-      const client = createOpenAI({ apiKey, baseURL: customEndpoint });
+      const client = createOpenAI({
+        apiKey,
+        baseURL: customEndpoint,
+        ...(compat.protocol === "chat" && compat.maxTokensField === "max_completion_tokens"
+          ? { fetch: withMaxCompletionTokensFetch() }
+          : {}),
+      });
       // gpt-5 前方一致では gpt-6 以降を拾えないため、解決済みの protocol を使う。
       return (compat.protocol === 'responses' ? client.responses(model) : client.chat(model)) as unknown as LanguageModel;
     },

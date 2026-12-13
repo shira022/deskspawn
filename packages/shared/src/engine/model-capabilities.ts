@@ -2,18 +2,21 @@
  * @deskspawn/browser-engine — モデルごとの wire 仕様を解決する互換レイヤ。
  *
  * 同じ OpenAPI 互換 API でもモデル世代によって受け付けるフィールドが異なるため、
- * 呼び出し側ではなくここで「どの wire / どの max tokens フィールドか」を一本化する。
+ * 呼び出し側ではなくここで「どの protocol / どの max tokens フィールドか」を一本化する。
  */
 
-export type ProbeWire =
-  | 'openai-responses' | 'openai-chat' | 'anthropic' | 'google' | 'bedrock' | 'vertex' | 'azure';
+import type { ModelCompatOverride } from '@deskspawn/ai-core';
 
-export interface ModelCompat {
-  wire: ProbeWire;
+declare global {
+  interface ObjectConstructor {
+    hasOwn(o: object, v: PropertyKey): boolean;
+  }
+}
+
+export interface ModelCompat extends ModelCompatOverride {
   protocol: 'responses' | 'chat';
   maxTokensField: 'max_output_tokens' | 'max_completion_tokens' | 'max_tokens';
   supportsTemperature: boolean;
-  supportsTools: boolean;
   supportsReasoning: boolean;
   source: 'provider-default' | 'catalog' | 'pattern' | 'user-override';
 }
@@ -21,81 +24,114 @@ export interface ModelCompat {
 export interface ResolveModelCompatInput {
   provider: string;
   model: string;
-  catalog?: { supportsReasoning?: boolean; supportsTemperature?: boolean };
+  catalog?: {
+    protocol?: 'responses' | 'chat';
+    supportsReasoning?: boolean;
+    supportsTemperature?: boolean;
+  };
   override?: Partial<ModelCompat>;
 }
 
 type ProviderDefaults = Pick<
   ModelCompat,
-  'wire' | 'protocol' | 'maxTokensField' | 'supportsTemperature' | 'supportsTools' | 'supportsReasoning'
+  'protocol' | 'maxTokensField' | 'supportsTemperature' | 'supportsReasoning'
 >;
 
+// 既定は変更前と同じ chat。responses に倒すのは gpt-5〜9 とカタログ明示のみ。
 const PROVIDER_DEFAULTS: Record<string, ProviderDefaults> = {
   openai: {
-    wire: 'openai-responses', protocol: 'responses', maxTokensField: 'max_output_tokens',
-    supportsTemperature: false, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_completion_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   'azure-foundry': {
-    wire: 'azure', protocol: 'chat', maxTokensField: 'max_completion_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_completion_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   'openai-compatible': {
-    wire: 'openai-chat', protocol: 'chat', maxTokensField: 'max_completion_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   ollama: {
-    wire: 'openai-chat', protocol: 'chat', maxTokensField: 'max_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   'lm-studio': {
-    wire: 'openai-chat', protocol: 'chat', maxTokensField: 'max_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   anthropic: {
-    wire: 'anthropic', protocol: 'chat', maxTokensField: 'max_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   google: {
-    wire: 'google', protocol: 'chat', maxTokensField: 'max_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   'aws-bedrock': {
-    wire: 'bedrock', protocol: 'chat', maxTokensField: 'max_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
   'gcp-vertexai': {
-    wire: 'vertex', protocol: 'chat', maxTokensField: 'max_tokens',
-    supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+    protocol: 'chat', maxTokensField: 'max_tokens',
+    supportsTemperature: true, supportsReasoning: false,
   },
 };
 
-// 未知プロバイダーは新しい呼び出し規約（max_completion_tokens）側に倒す。
 const MODERN_DEFAULT: ProviderDefaults = {
-  wire: 'openai-chat', protocol: 'chat', maxTokensField: 'max_completion_tokens',
-  supportsTemperature: true, supportsTools: true, supportsReasoning: false,
+  protocol: 'chat', maxTokensField: 'max_completion_tokens',
+  supportsTemperature: true, supportsReasoning: false,
 };
 
-const REASONING_O = /(^|[^a-z0-9])o[134](?=$|[^a-z0-9])/;
-const REASONING_GPT = /(^|[^a-z0-9])gpt-?[5-9](?=$|[^a-z0-9])/;
+const GPT_5_TO_9 = /(^|[^a-z0-9])gpt-?[5-9](?=$|[^a-z0-9])/;
+const GPT_5_CHAT = /(^|[^a-z0-9])gpt-5-chat(?=$|[^a-z0-9])/;
+const O_SERIES = /(^|[^a-z0-9])o[134](?=$|[^a-z0-9])/;
 const LEGACY_MAX_TOKENS = /deepseek|moonshot|kimi|together|glm|z\.?ai|cerebras|llama|qwen|mistral|gemma|phi|command-r/i;
+
+const OVERRIDE_KEYS = ['protocol', 'maxTokensField', 'supportsTemperature', 'supportsReasoning'] as const;
+const PROTOCOL_VALUES = ['responses', 'chat'] as const;
+const FIELD_VALUES = ['max_output_tokens', 'max_completion_tokens', 'max_tokens'] as const;
 
 export function isOpenAIReasoningEraModelId(model: string): boolean {
   const id = model.toLowerCase();
-  return REASONING_O.test(id) || REASONING_GPT.test(id);
+  return (GPT_5_TO_9.test(id) && !GPT_5_CHAT.test(id)) || O_SERIES.test(id);
 }
 
-function isChatOnlyModelId(id: string): boolean {
-  // gpt-5-chat は reasoning 判定に引っかかるが Responses API 非対応なので chat に残す。
-  return id.startsWith('gpt-5-chat') || id.startsWith('gpt-3.5') || (id.startsWith('gpt-4-') && !id.includes('gpt-4o'));
+function applyOverride(compat: ModelCompat, override: Partial<ModelCompat>): void {
+  const raw = override as Record<string, unknown>;
+  let applied = false;
+  for (const key of OVERRIDE_KEYS) {
+    if (!Object.hasOwn(override, key)) continue;
+    const value = raw[key];
+    if (key === 'protocol' || key === 'maxTokensField') {
+      const allowed = key === 'protocol' ? PROTOCOL_VALUES : FIELD_VALUES;
+      if (!allowed.some((candidate) => candidate === value)) continue;
+    } else if (typeof value !== 'boolean') {
+      continue;
+    }
+    Object.defineProperty(compat, key, {
+      value, enumerable: true, configurable: true, writable: true,
+    });
+    applied = true;
+  }
+  if (applied) {
+    Object.defineProperty(compat, 'source', {
+      value: 'user-override', enumerable: true, configurable: true, writable: true,
+    });
+  }
 }
 
 export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat {
   const { provider, model, catalog, override } = input;
-  const compat: ModelCompat = {
-    ...(PROVIDER_DEFAULTS[provider] ?? MODERN_DEFAULT),
-    source: 'provider-default',
-  };
+  const defaults = Object.hasOwn(PROVIDER_DEFAULTS, provider)
+    ? PROVIDER_DEFAULTS[provider]
+    : MODERN_DEFAULT;
+  const compat: ModelCompat = { ...defaults, source: 'provider-default' };
 
+  if (catalog?.protocol !== undefined && provider === 'openai') {
+    compat.protocol = catalog.protocol;
+    compat.maxTokensField = catalog.protocol === 'responses' ? 'max_output_tokens' : 'max_completion_tokens';
+    compat.source = 'catalog';
+  }
   if (catalog?.supportsReasoning !== undefined) {
     compat.supportsReasoning = catalog.supportsReasoning;
     compat.source = 'catalog';
@@ -106,42 +142,39 @@ export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat 
   }
 
   const id = model.toLowerCase();
-  if (provider === 'openai' || provider === 'azure-foundry') {
-    if (isChatOnlyModelId(id)) {
-      compat.protocol = 'chat';
-      compat.maxTokensField = 'max_completion_tokens';
-      compat.supportsTemperature = true;
-      compat.supportsReasoning = false;
-      compat.source = 'pattern';
-    } else if (isOpenAIReasoningEraModelId(id)) {
-      // gpt-5 前方一致では gpt-6 以降を取りこぼすためアンカー付きパターンで判定する。
-      if (provider === 'openai') compat.protocol = 'responses';
-      compat.maxTokensField = provider === 'openai' ? 'max_output_tokens' : 'max_completion_tokens';
+  if (provider === 'openai') {
+    if (GPT_5_TO_9.test(id) && !GPT_5_CHAT.test(id)) {
+      compat.protocol = 'responses';
+      compat.maxTokensField = 'max_output_tokens';
       compat.supportsTemperature = false;
       compat.supportsReasoning = true;
       compat.source = 'pattern';
-    } else if (id.includes('gpt-4o')) {
+    } else if (O_SERIES.test(id)) {
+      // o1-mini / o1-preview は Responses 非対応のため chat に残す。
       compat.protocol = 'chat';
       compat.maxTokensField = 'max_completion_tokens';
-      compat.supportsTemperature = true;
+      compat.supportsTemperature = false;
+      compat.supportsReasoning = true;
       compat.source = 'pattern';
     }
-  } else if (provider === 'openai-compatible' || provider === 'ollama' || provider === 'lm-studio') {
-    // 古い互換エンドポイントは max_tokens しか受け付けない（新旧の両方を送ると 400）。
+    // それ以外（gpt-4o / gpt-4.1 / gpt-3.5 / 未知ID）は既定のまま何もしない。
+  } else if (provider === 'openai-compatible') {
+    // 古い互換エンドポイントは max_tokens しか受け付けない（denylist を allowlist より優先）。
+    if (LEGACY_MAX_TOKENS.test(id)) {
+      compat.maxTokensField = 'max_tokens';
+      compat.source = 'pattern';
+    } else if (GPT_5_TO_9.test(id) || O_SERIES.test(id)) {
+      compat.maxTokensField = 'max_completion_tokens';
+      compat.source = 'pattern';
+    }
+  } else if (provider === 'ollama' || provider === 'lm-studio') {
     if (LEGACY_MAX_TOKENS.test(id)) {
       compat.maxTokensField = 'max_tokens';
       compat.source = 'pattern';
     }
   }
 
-  if (override) {
-    for (const [key, value] of Object.entries(override)) {
-      if (value !== undefined) {
-        (compat as unknown as Record<string, unknown>)[key] = value;
-        compat.source = 'user-override';
-      }
-    }
-  }
+  if (override) applyOverride(compat, override);
 
   return compat;
 }
