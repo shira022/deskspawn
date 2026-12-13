@@ -41,18 +41,6 @@ function createLocalProxyFetch(endpoint: string) {
   };
 }
 
-/** openai-compatible 専用: 新旧の max tokens フィールドを同時に送らないよう、古い方を新しい方へ移す。 */
-export function toMaxCompletionTokensRequestBody(
-  body: Record<string, any>,
-): Record<string, any> {
-  const { max_tokens, ...rest } = body;
-  // 既に max_completion_tokens が来ていればそれを優先し、max_tokens は捨てる。
-  if (rest.max_completion_tokens === undefined && max_tokens !== undefined) {
-    rest.max_completion_tokens = max_tokens;
-  }
-  return rest;
-}
-
 export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freeze({
   openai: {
     provider: 'openai',
@@ -63,16 +51,13 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
           'OpenAI API key is not configured. Please enter your API key in the settings.',
         );
       }
-      // wire の max tokens フィールドは SDK 側がモデル世代で選ぶ（gpt-4系=max_tokens、
-      // o-series / responses=max_completion_tokens）。判定が外れても 400 を 1 回だけ
-      // 黙って修復できるよう、OpenAI wire ガードを常に付ける。responses 経路でも
-      // 同じガードでよい（キーは max_output_tokens なので書き換えは発火しない）。
+      // openai は SDK が wire を選ぶため事前書き換えはせず、エラー駆動のみ。
+      // 判定が外れても 400 を 1 回だけ黙って修復できるよう、ガードを常に付ける。
+      // responses 経路でも同じガードでよい（max_output_tokens は書き換え対象外）。
       const client = createOpenAI({
         apiKey,
         baseURL: customEndpoint,
-        fetch: createOpenAIWireGuardFetch({
-          rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
-        }),
+        fetch: createOpenAIWireGuardFetch(),
       });
       // gpt-5 前方一致では gpt-6 以降を拾えないため、解決済みの protocol を使う。
       return (compat.protocol === 'responses' ? client.responses(model) : client.chat(model)) as unknown as LanguageModel;
@@ -116,6 +101,7 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
     },
   },
 
+  // ollama / lm-studio は compat 判定も transform も無く max_tokens 固定のため対象外。
   ollama: {
     provider: 'ollama',
     build(config) {
@@ -185,10 +171,7 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
           ...(isDesktop ? { baseFetch: sidecarFetchWithToken } : {}),
           rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
         }),
-        // 新しいフィールドしか受け付けない modern ID だけ max_tokens を書き換える。
-        ...(compat.rewriteMaxTokensTo === 'max_completion_tokens'
-          ? { transformRequestBody: toMaxCompletionTokensRequestBody }
-          : {}),
+        // 事前書き換えは guard の rewriteMaxCompletionTokens に一本化する。
       });
       return client.chatModel(model) as unknown as LanguageModel;
     },

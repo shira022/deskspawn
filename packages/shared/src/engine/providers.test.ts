@@ -71,7 +71,7 @@ vi.mock("../lib/sidecar", () => ({
 // ── Imports (after vi.mock — hoisted by vitest) ───────────────────────────────
 
 import { getModel } from "./providers";
-import { PROVIDERS, toMaxCompletionTokensRequestBody } from "./provider-adapters";
+import { PROVIDERS } from "./provider-adapters";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -788,6 +788,24 @@ describe("getModel — capability-aware routing", () => {
     return calls[calls.length - 1][0];
   }
 
+  async function sentBodyFor(options: any, model: string): Promise<Record<string, unknown>> {
+    let body: Record<string, unknown> = {};
+    const fetchStub = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ error: { message: "captured" } }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchStub);
+    await options.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, max_tokens: 4096 }),
+    });
+    return body;
+  }
+
   it("openai + gpt-6-luna は client.responses を選び chat は呼ばない", () => {
     const model = getModel({
       provider: "openai",
@@ -831,7 +849,7 @@ describe("getModel — capability-aware routing", () => {
     expect(client.chat).not.toHaveBeenCalled();
   });
 
-  it("openai-compatible の transformRequestBody が max_tokens を移す", () => {
+  it("openai-compatible の modern モデルは guard が max_tokens を移す", async () => {
     getModel({
       provider: "openai-compatible",
       model: "gpt-6-luna",
@@ -839,22 +857,11 @@ describe("getModel — capability-aware routing", () => {
       customEndpoint: "https://proxy.example.com/v1",
     });
 
-    const options = lastOpenAICompatibleOptions();
-    expect(options.transformRequestBody).toBeTypeOf("function");
-    expect(options.transformRequestBody({ model: "gpt-6-luna", max_tokens: 4096 })).toEqual({
-      model: "gpt-6-luna",
-      max_completion_tokens: 4096,
-    });
+    const body = await sentBodyFor(lastOpenAICompatibleOptions(), "gpt-6-luna");
+    expect(body).toEqual({ model: "gpt-6-luna", max_completion_tokens: 4096 });
   });
 
-  it("transformRequestBody は既存の max_completion_tokens を優先し max_tokens を消す", () => {
-    expect(toMaxCompletionTokensRequestBody({ max_tokens: 1, max_completion_tokens: 2 })).toEqual({
-      max_completion_tokens: 2,
-    });
-    expect(toMaxCompletionTokensRequestBody({ model: "x" })).toEqual({ model: "x" });
-  });
-
-  it("openai-compatible + denylist モデルには transform を渡さない", () => {
+  it("openai-compatible + denylist モデルは guard も書き換えない", async () => {
     getModel({
       provider: "openai-compatible",
       model: "deepseek-chat",
@@ -862,10 +869,11 @@ describe("getModel — capability-aware routing", () => {
       customEndpoint: "https://proxy.example.com/v1",
     });
 
-    expect(lastOpenAICompatibleOptions().transformRequestBody).toBeUndefined();
+    const body = await sentBodyFor(lastOpenAICompatibleOptions(), "deepseek-chat");
+    expect(body).toEqual({ model: "deepseek-chat", max_tokens: 4096 });
   });
 
-  it("override の rewriteMaxTokensTo: 'max_tokens' が gpt-6 の書き換えを止める", () => {
+  it("override の rewriteMaxTokensTo: 'max_tokens' が gpt-6 の書き換えを止める", async () => {
     getModel({
       provider: "openai-compatible",
       model: "gpt-6-luna",
@@ -874,7 +882,8 @@ describe("getModel — capability-aware routing", () => {
       modelCompat: { rewriteMaxTokensTo: "max_tokens" },
     });
 
-    expect(lastOpenAICompatibleOptions().transformRequestBody).toBeUndefined();
+    const body = await sentBodyFor(lastOpenAICompatibleOptions(), "gpt-6-luna");
+    expect(body).toEqual({ model: "gpt-6-luna", max_tokens: 4096 });
   });
 
   it("compat 未指定 + config.modelCompat ありでフォールバック解決して chat を選ぶ", () => {
@@ -889,6 +898,18 @@ describe("getModel — capability-aware routing", () => {
     const client = lastOpenAIClient();
     expect(client.chat).toHaveBeenCalledWith("gpt-6-luna");
     expect(client.responses).not.toHaveBeenCalled();
+  });
+
+  it("openai は SDK が wire を選ぶため事前書き換えせずエラー駆動のみ", async () => {
+    getModel({
+      provider: "openai",
+      model: "gpt-6-luna",
+      apiKey: "sk-test",
+    });
+    const calls = vi.mocked(createOpenAI).mock.calls;
+    const opts = calls[calls.length - 1][0];
+    const body = await sentBodyFor(opts, "gpt-6-luna");
+    expect(body).toEqual({ model: "gpt-6-luna", max_tokens: 4096 });
   });
 
   it("azure-foundry は compat 判定に関わらず常に wire guard fetch を付ける", () => {

@@ -17,6 +17,8 @@ export interface OpenAIWireGuardOptions {
   rewriteMaxCompletionTokens?: boolean;
   /** 元の fetch（未指定なら呼び出し時に globalThis.fetch を解決） */
   baseFetch?: FetchFn;
+  /** 再送による修復が起きたときだけ呼ばれる（ログは出さない） */
+  onRepair?: (info: { keys: string[]; status: number }) => void;
 }
 
 const RETRYABLE_STATUSES = new Set([400, 422]);
@@ -30,11 +32,19 @@ const REQUEST_HEADERS_TO_DROP = [
 const RESPONSE_HEADERS_TO_DROP = ["content-length", "content-encoding"];
 
 const NEGATIVE_PATTERN =
-  /(?:not\s+supported|unsupported|does\s+not\s+support|unknown|invalid|extra\s+fields|not\s+permitted)/gi;
+  /(?:not\s+supported|unsupported|does\s+not\s+support|unrecognized\s+(?:request\s+)?(?:parameter|argument|field)|unknown\s+(?:parameter|field|argument)|extra\s+(?:fields|inputs)\s+(?:are\s+)?not\s+permitted|not\s+permitted)/gi;
+const VALUE_ERROR_PATTERN =
+  /below\s+minimum|above\s+maximum|expected\s+a\s+value|out\s+of\s+range|must\s+be|too\s+(?:large|small)|integer|decimal|minimum|maximum/i;
 const REJECTED_KEYS = ["max_tokens", "max_completion_tokens", "temperature"] as const;
 type RejectedKey = (typeof REJECTED_KEYS)[number];
 const KEY_PROXIMITY = 32;
 const DISTANCE_TIE_EPSILON = 1;
+const STRUCTURED_ERROR_CODES = new Set([
+  "unsupported_parameter",
+  "unsupported_value",
+  "unknown_parameter",
+  "invalid_request_error",
+]);
 
 function hasOwn(object: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(object, key);
@@ -46,6 +56,16 @@ function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
     return input.method.toUpperCase();
   }
   return "GET";
+}
+
+function requestSignal(input: RequestInfo | URL, init?: RequestInit): AbortSignal | undefined {
+  if (init?.signal != null) return init.signal;
+  if (typeof Request !== "undefined" && input instanceof Request) return input.signal;
+  return undefined;
+}
+
+function isRejectedKey(value: unknown): value is RejectedKey {
+  return typeof value === "string" && (REJECTED_KEYS as readonly string[]).includes(value);
 }
 
 interface AcquiredRequest {
@@ -70,6 +90,7 @@ async function acquireBody(
         ...init,
         method: init?.method ?? input.method,
         headers: init?.headers ?? input.headers,
+        signal: requestSignal(input, init),
         body,
       },
       body,
@@ -78,13 +99,35 @@ async function acquireBody(
   return null;
 }
 
-function shouldReadErrorBody(response: Response): boolean {
+/** JSON 系かつ 64KB 以下のエラー本文だけ読む。読まない場合は null。 */
+async function readErrorBody(response: Response): Promise<string | null> {
   const contentType = response.headers.get("content-type") ?? "";
-  if (!/json/i.test(contentType)) return false;
+  if (!/json/i.test(contentType)) return null;
+
   const rawLength = response.headers.get("content-length");
-  if (rawLength === null) return true;
-  const length = Number(rawLength);
-  return Number.isFinite(length) && length <= MAX_ERROR_BODY_BYTES;
+  if (rawLength !== null) {
+    const length = Number(rawLength);
+    if (!Number.isFinite(length) || length > MAX_ERROR_BODY_BYTES) return null;
+    return await response.text();
+  }
+
+  const reader = response.clone().body?.getReader();
+  if (reader === undefined) return await response.text();
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_ERROR_BODY_BYTES) {
+        void reader.cancel();
+        return null;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return await response.text();
 }
 
 function stripHeaders(headers: HeadersInit | undefined, names: string[]): Headers {
@@ -96,34 +139,27 @@ function stripHeaders(headers: HeadersInit | undefined, names: string[]): Header
 /** 読んだ本文からレスポンスを組み立て直す。 */
 function rebuildResponse(response: Response, text: string): Response {
   const headers = stripHeaders(response.headers, RESPONSE_HEADERS_TO_DROP);
-  // new Response() では元の url / type は復元できない（url="" / type="default" になる）。
-  return new Response(text, {
+  const rebuilt = new Response(text, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
+  Object.defineProperty(rebuilt, "url", { value: response.url });
+  Object.defineProperty(rebuilt, "redirected", { value: response.redirected });
+  return rebuilt;
 }
 
-/** 否定語の近傍にあるキーを距離つきで集め、両 max キーが競合したら近い方だけ残す。 */
-function detectRejectedKeys(text: string): Set<RejectedKey> {
-  const lower = text.toLowerCase();
-  const distances = new Map<RejectedKey, number>();
-  for (const negative of lower.matchAll(NEGATIVE_PATTERN)) {
-    const negativeIndex = negative.index ?? 0;
-    for (const key of REJECTED_KEYS) {
-      const pattern = new RegExp(`\\b${key}\\b`, "g");
-      for (const found of lower.matchAll(pattern)) {
-        const distance = Math.abs((found.index ?? 0) - negativeIndex);
-        if (distance <= KEY_PROXIMITY) {
-          const current = distances.get(key);
-          if (current === undefined || distance < current) {
-            distances.set(key, distance);
-          }
-        }
-      }
-    }
-  }
+function valueErrorIndexes(lower: string): number[] {
+  const pattern = new RegExp(VALUE_ERROR_PATTERN.source, "gi");
+  return [...lower.matchAll(pattern)].map((match) => match.index ?? 0);
+}
 
+function hasValueError(text: string): boolean {
+  return VALUE_ERROR_PATTERN.test(text);
+}
+
+/** 両 max キーが競合したら近い方だけ残す（同距離なら曖昧なので両方捨てる）。 */
+function resolveMaxKeyConflict(distances: Map<RejectedKey, number>): Set<RejectedKey> {
   const maxTokensDistance = distances.get("max_tokens");
   const maxCompletionDistance = distances.get("max_completion_tokens");
   if (maxTokensDistance !== undefined && maxCompletionDistance !== undefined) {
@@ -136,8 +172,79 @@ function detectRejectedKeys(text: string): Set<RejectedKey> {
       distances.delete("max_tokens");
     }
   }
-
   return new Set(distances.keys());
+}
+
+/** 否定語の近傍にあるキーを距離つきで集める（値エラーの近傍は非対応扱いにしない）。 */
+function detectProximityKeys(text: string): Set<RejectedKey> {
+  const lower = text.toLowerCase();
+  const valueErrors = valueErrorIndexes(lower);
+  const distances = new Map<RejectedKey, number>();
+  for (const negative of lower.matchAll(NEGATIVE_PATTERN)) {
+    const negativeIndex = negative.index ?? 0;
+    for (const key of REJECTED_KEYS) {
+      const pattern = new RegExp(`\\b${key}\\b`, "g");
+      for (const found of lower.matchAll(pattern)) {
+        const keyIndex = found.index ?? 0;
+        if (valueErrors.some((index) => Math.abs(index - keyIndex) <= KEY_PROXIMITY)) continue;
+        const distance = Math.abs(keyIndex - negativeIndex);
+        if (distance > KEY_PROXIMITY) continue;
+        const current = distances.get(key);
+        if (current === undefined || distance < current) distances.set(key, distance);
+      }
+    }
+  }
+  return resolveMaxKeyConflict(distances);
+}
+
+/** JSON を parse できたら距離判定より先に構造化シグナルを見る。 */
+function detectStructuredKeys(text: string, parsed: unknown): Set<RejectedKey> {
+  const keys = new Set<RejectedKey>();
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return keys;
+  const root = parsed as Record<string, unknown>;
+
+  const error = root.error;
+  if (error !== null && typeof error === "object" && !Array.isArray(error)) {
+    const structured = error as Record<string, unknown>;
+    if (
+      isRejectedKey(structured.param) &&
+      typeof structured.code === "string" &&
+      STRUCTURED_ERROR_CODES.has(structured.code) &&
+      !(structured.code === "invalid_request_error" && hasValueError(text))
+    ) {
+      keys.add(structured.param);
+    }
+  }
+
+  const detail = root.detail;
+  if (Array.isArray(detail)) {
+    for (const entry of detail) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const item = entry as Record<string, unknown>;
+      const loc = item.loc;
+      if (!Array.isArray(loc) || loc.length === 0) continue;
+      const key = loc[loc.length - 1];
+      if (!isRejectedKey(key)) continue;
+      if (item.type === "extra_forbidden") keys.add(key);
+      if (
+        typeof item.msg === "string" &&
+        item.msg.toLowerCase() === "extra inputs are not permitted"
+      ) {
+        keys.add(key);
+      }
+    }
+  }
+
+  if (keys.has("max_tokens") && keys.has("max_completion_tokens")) {
+    keys.delete("max_tokens");
+    keys.delete("max_completion_tokens");
+  }
+  return keys;
+}
+
+function detectRejectedKeys(text: string, parsed: unknown): Set<RejectedKey> {
+  const structured = detectStructuredKeys(text, parsed);
+  return structured.size > 0 ? structured : detectProximityKeys(text);
 }
 
 interface RewriteMode {
@@ -180,7 +287,7 @@ function rewriteBody(raw: string, mode: RewriteMode): string | null {
 }
 
 export function createOpenAIWireGuardFetch(options: OpenAIWireGuardOptions = {}): FetchFn {
-  const { rewriteMaxCompletionTokens = false, baseFetch } = options;
+  const { rewriteMaxCompletionTokens = false, baseFetch, onRepair } = options;
   return async (input, init) => {
     const base = baseFetch ?? globalThis.fetch;
     if (requestMethod(input, init) !== "POST") return base(input, init);
@@ -189,7 +296,8 @@ export function createOpenAIWireGuardFetch(options: OpenAIWireGuardOptions = {})
     // ストリーム等、ボディを読めない場合は書き換えられないので 1 回だけ送る。
     if (acquired === null) return base(input, init);
 
-    let { url, init: sendingInit, body: sentBody } = acquired;
+    const { url } = acquired;
+    let { init: sendingInit, body: sentBody } = acquired;
 
     if (rewriteMaxCompletionTokens) {
       const rewritten = rewriteBody(sentBody, { toMaxCompletionTokens: true });
@@ -206,11 +314,17 @@ export function createOpenAIWireGuardFetch(options: OpenAIWireGuardOptions = {})
     const response = await base(url, sendingInit);
     // 200（JSON / SSE）は本文を消費せず同じ Response を返す。
     if (!RETRYABLE_STATUSES.has(response.status)) return response;
-    // JSON 系かつ 64KB 以下だけ読む。非 JSON / 巨大な本文は読まずに素通し。
-    if (!shouldReadErrorBody(response)) return response;
+    const text = await readErrorBody(response);
+    if (text === null) return response;
 
-    const text = await response.text();
-    const rejected = detectRejectedKeys(text);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      parsed = undefined;
+    }
+
+    const rejected = detectRejectedKeys(text, parsed);
     if (rejected.size === 0) return rebuildResponse(response, text);
 
     const rewritten = rewriteBody(sentBody, {
@@ -221,12 +335,18 @@ export function createOpenAIWireGuardFetch(options: OpenAIWireGuardOptions = {})
     // 書き換え後のボディが実際に送ったものと同じなら、無意味な重複 POST はしない。
     if (rewritten === null || rewritten === sentBody) return rebuildResponse(response, text);
 
+    onRepair?.({ keys: [...rejected], status: response.status });
+
     // 再送は最大 1 回（結果が 400 でも 3 回目には行かない）。
     // Request をそのまま再送せず URL + init に正規化する。
-    return base(url, {
+    const retried = await base(url, {
       ...sendingInit,
       body: rewritten,
       headers: stripHeaders(sendingInit.headers, REQUEST_HEADERS_TO_DROP),
+      signal: requestSignal(input, init),
     });
+    // 再送が失敗しても 1 回目の真因を消さない（1 回目本文は保持済み）。
+    if (retried.status >= 400) return rebuildResponse(response, text);
+    return retried;
   };
 }
