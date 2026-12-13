@@ -577,7 +577,6 @@ describe("useChatStream — 互換解決結果をパイプラインへ届ける"
     expect(compatArg).toBe(m.getModel.mock.calls[0][1]);
     expect(compatArg).toMatchObject({
       protocol: expect.any(String),
-      maxTokensField: expect.any(String),
       supportsTemperature: expect.any(Boolean),
       source: expect.any(String),
     });

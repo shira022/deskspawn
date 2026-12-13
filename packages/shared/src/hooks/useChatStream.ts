@@ -17,7 +17,6 @@ import { loadApiKey } from "../lib/storage";
 import i18n from "../lib/i18n";
 import { calculateCost } from "../lib/cost";
 import { resolveModelCompat } from "../engine/model-capabilities";
-import type { ProviderConfig } from "../engine/types";
 
 // ── Lazy engine loading ───────────────────────────────────────────────────────
 
@@ -745,7 +744,7 @@ export function useChatStream(): UseChatStreamReturn {
         const compat = resolveModelCompat({
           provider: cfg.provider,
           model: cfg.model,
-          override: (cfg as ProviderConfig).modelCompat,
+          override: cfg.modelCompat,
         });
         const model = getModel({
           provider: cfg.provider,

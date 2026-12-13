@@ -42,10 +42,9 @@ export class WebAiService implements AiService {
       override: cfg.modelCompat,
     });
     const model = getModel(cfg, compat);
-    // chat 経路は従来 temperature 未指定。互換層の目的は未対応パラメータの除去なので、ここでは新たに送らない。
-    const callSettings = buildCallSettings(compat, {
-      maxOutputTokens: cfg.maxTokens,
-    });
+    // 互換層の目的は未対応パラメータの除去。temperature / maxOutputTokens は
+    // develop では送っていなかったため、ここでは新たに送らない。
+    const callSettings = buildCallSettings(compat, {});
 
     const result = await generateText({
       model,

@@ -110,7 +110,7 @@ function makeAbortError(): Error {
 function makeCompat(overrides: Partial<ModelCompat> = {}): ModelCompat {
   return {
     protocol: "chat",
-    maxTokensField: "max_completion_tokens",
+    rewriteMaxTokensTo: "max_completion_tokens",
     supportsTemperature: true,
     supportsReasoning: false,
     source: "provider-default",

@@ -100,10 +100,10 @@ describe("getModel", () => {
     };
     const model = getModel(config) as any;
     expect(model).toEqual({ provider: "openai", modelId: "gpt-4o" });
+    // openai は wire の書き換えをしない（SDK 既定の max_tokens を維持）ため fetch を注入しない。
     expect(createOpenAI).toHaveBeenCalledWith({
       apiKey: "sk-test",
       baseURL: undefined,
-      fetch: expect.any(Function),
     });
   });
 
@@ -791,7 +791,6 @@ describe("getModel — capability-aware routing", () => {
   it("getModel(cfg, compat) に渡した protocol が使われる", () => {
     const compat: ModelCompat = {
       protocol: "responses",
-      maxTokensField: "max_output_tokens",
       supportsTemperature: false,
       supportsReasoning: true,
       source: "catalog",

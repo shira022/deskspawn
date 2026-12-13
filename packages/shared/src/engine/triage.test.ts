@@ -53,7 +53,6 @@ describe("triageRequest", () => {
       undefined,
       {
         protocol: "responses",
-        maxTokensField: "max_output_tokens",
         supportsTemperature: false,
         supportsReasoning: true,
         source: "pattern",

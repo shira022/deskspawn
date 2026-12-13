@@ -40,7 +40,7 @@ function createLocalProxyFetch(endpoint: string) {
   };
 }
 
-/** 新旧の max tokens フィールドを同時に送らないよう、古い方を新しい方へ移す。 */
+/** openai-compatible 専用: 新旧の max tokens フィールドを同時に送らないよう、古い方を新しい方へ移す。 */
 export function toMaxCompletionTokensRequestBody(
   body: Record<string, any>,
 ): Record<string, any> {
@@ -50,23 +50,6 @@ export function toMaxCompletionTokensRequestBody(
     rest.max_completion_tokens = max_tokens;
   }
   return rest;
-}
-
-type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-
-function withMaxCompletionTokensFetch(fetchImpl?: FetchLike): FetchLike {
-  return async (input, init) => {
-    const nextFetch = fetchImpl ?? globalThis.fetch;
-    let body: Record<string, any> | undefined;
-    if (typeof init?.body === "string" && init.body.includes('"max_tokens"')) {
-      try {
-        body = toMaxCompletionTokensRequestBody(JSON.parse(init.body) as Record<string, any>);
-      } catch {
-        body = undefined;
-      }
-    }
-    return nextFetch(input, body ? { ...init, body: JSON.stringify(body) } : init);
-  };
 }
 
 export const PROVIDERS: Record<string, ProviderAdapter> = {
@@ -79,12 +62,11 @@ export const PROVIDERS: Record<string, ProviderAdapter> = {
           'OpenAI API key is not configured. Please enter your API key in the settings.',
         );
       }
+      // wire の max tokens フィールドは SDK 側がモデル世代で選ぶ（gpt-4系=max_tokens、
+      // o-series / responses=max_completion_tokens）。ここでは書き換えない。
       const client = createOpenAI({
         apiKey,
         baseURL: customEndpoint,
-        ...(compat.protocol === "chat" && compat.maxTokensField === "max_completion_tokens"
-          ? { fetch: withMaxCompletionTokensFetch() }
-          : {}),
       });
       // gpt-5 前方一致では gpt-6 以降を拾えないため、解決済みの protocol を使う。
       return (compat.protocol === 'responses' ? client.responses(model) : client.chat(model)) as unknown as LanguageModel;
@@ -193,8 +175,8 @@ export const PROVIDERS: Record<string, ProviderAdapter> = {
         // H1: サイドカープロキシには X-DeskSpawn-Token 必須（無いと401）。
         // Web（素のfetch）ではトークン不要なので undefined のまま。
         fetch: isDesktop ? sidecarFetchWithToken : undefined,
-        // 新しいフィールドしか受け付けない互換先では max_tokens を送らない。
-        ...(compat.maxTokensField === 'max_completion_tokens'
+        // 新しいフィールドしか受け付けない modern ID だけ max_tokens を書き換える。
+        ...(compat.rewriteMaxTokensTo === 'max_completion_tokens'
           ? { transformRequestBody: toMaxCompletionTokensRequestBody }
           : {}),
       });

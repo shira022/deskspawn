@@ -4,7 +4,8 @@
 
 export interface ModelCompatOverride {
   protocol?: 'responses' | 'chat';
-  maxTokensField?: 'max_output_tokens' | 'max_completion_tokens' | 'max_tokens';
+  /** 設定時のみ、アダプタが max_tokens をこのキーへ書き換える（未設定 = 書き換えない）。 */
+  rewriteMaxTokensTo?: 'max_completion_tokens';
   supportsTemperature?: boolean;
   supportsReasoning?: boolean;
 }

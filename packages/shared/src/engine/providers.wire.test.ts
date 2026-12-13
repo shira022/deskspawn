@@ -59,15 +59,72 @@ describe("provider wire golden — 実 @ai-sdk クライアントの送出内容
     expect(body).not.toHaveProperty("temperature");
   });
 
-  it("openai + gpt-4o → /v1/chat/completions に max_completion_tokens と temperature", async () => {
+  it("openai + gpt-4o → /v1/chat/completions に max_tokens（後方互換）", async () => {
     const { url, body } = await send({
       provider: "openai", model: "gpt-4o", apiKey: "sk-test",
     });
 
     expect(url).toBe("https://api.openai.com/v1/chat/completions");
+    expect(body.max_tokens).toBe(64);
+    expect(body).not.toHaveProperty("max_completion_tokens");
+    expect(body.temperature).toBe(0.2);
+  });
+
+  it("openai + gpt-3.5-turbo → 同上の max_tokens", async () => {
+    const { url, body } = await send({
+      provider: "openai", model: "gpt-3.5-turbo", apiKey: "sk-test",
+    });
+
+    expect(url).toBe("https://api.openai.com/v1/chat/completions");
+    expect(body.max_tokens).toBe(64);
+    expect(body).not.toHaveProperty("max_completion_tokens");
+    expect(body.temperature).toBe(0.2);
+  });
+
+  it("openai + o3-mini → /v1/chat/completions に max_completion_tokens、temperature なし", async () => {
+    const { url, body } = await send({
+      provider: "openai", model: "o3-mini", apiKey: "sk-test",
+    });
+
+    expect(url).toBe("https://api.openai.com/v1/chat/completions");
     expect(body.max_completion_tokens).toBe(64);
     expect(body).not.toHaveProperty("max_tokens");
+    expect(body).not.toHaveProperty("temperature");
+  });
+
+  it("openai + gpt-5-chat-latest → chat の max_tokens を維持（Responses 非対応）", async () => {
+    // gpt-5-chat* は Responses API に対応しないため、SDK の chat 経由を使う。
+    // ここでは書き換えず、実測どおり max_tokens が送出されることを固定する。
+    const { url, body } = await send({
+      provider: "openai", model: "gpt-5-chat-latest", apiKey: "sk-test",
+    });
+
+    expect(url).toBe("https://api.openai.com/v1/chat/completions");
+    expect(body.max_tokens).toBe(64);
+    expect(body).not.toHaveProperty("max_completion_tokens");
     expect(body.temperature).toBe(0.2);
+  });
+
+  it("google + gemini-2.5-pro → generationConfig.maxOutputTokens（トップレベルに max_tokens なし）", async () => {
+    const { url, body } = await send({
+      provider: "google", model: "gemini-2.5-pro", apiKey: "sk-test",
+    });
+
+    expect(url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+    );
+    expect(body).not.toHaveProperty("max_tokens");
+    expect((body.generationConfig as Record<string, unknown>).maxOutputTokens).toBe(64);
+  });
+
+  it("ollama + llama3.2 → ローカル chat 経由の max_tokens", async () => {
+    const { url, body } = await send({
+      provider: "ollama", model: "llama3.2",
+    });
+
+    expect(url).toBe("http://localhost:11434/v1/chat/completions");
+    expect(body.max_tokens).toBe(64);
+    expect(body).not.toHaveProperty("max_completion_tokens");
   });
 
   it("openai-compatible + gpt-6-luna → modern モデルのみ max_completion_tokens", async () => {
