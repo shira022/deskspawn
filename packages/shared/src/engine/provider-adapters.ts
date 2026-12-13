@@ -15,6 +15,7 @@ import { createVertex } from '@ai-sdk/google-vertex/edge';
 import type { LanguageModel } from 'ai';
 import type { ProviderConfig } from '@deskspawn/ai-core';
 import type { ModelCompat } from './model-capabilities';
+import { createOpenAIWireGuardFetch } from './openai-wire-guard';
 import { sidecarBase, sidecarFetchWithToken } from '../lib/sidecar';
 import { isDesktopEnv } from '../lib/platform';
 
@@ -82,10 +83,12 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
         );
       }
       // wire の max tokens フィールドは SDK 側がモデル世代で選ぶ（gpt-4系=max_tokens、
-      // o-series / responses=max_completion_tokens）。ここでは書き換えない。
+      // o-series / responses=max_completion_tokens）。判定が外れても 400 を 1 回だけ
+      // 黙って修復できるよう、OpenAI wire ガードを外側に付ける。
       const client = createOpenAI({
         apiKey,
         baseURL: customEndpoint,
+        fetch: createOpenAIWireGuardFetch(),
       });
       // gpt-5 前方一致では gpt-6 以降を拾えないため、解決済みの protocol を使う。
       return (compat.protocol === 'responses' ? client.responses(model) : client.chat(model)) as unknown as LanguageModel;
@@ -193,7 +196,10 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
         apiKey,
         // H1: サイドカープロキシには X-DeskSpawn-Token 必須（無いと401）。
         // Web（素のfetch）ではトークン不要なので undefined のまま。
-        fetch: isDesktop ? sidecarFetchWithToken : undefined,
+        // ガードは外側、sidecar トークン付与は内側（デスクトップのみ）。
+        fetch: createOpenAIWireGuardFetch(
+          isDesktop ? sidecarFetchWithToken : undefined,
+        ),
         // 新しいフィールドしか受け付けない modern ID だけ max_tokens を書き換える。
         ...(compat.rewriteMaxTokensTo === 'max_completion_tokens'
           ? { transformRequestBody: toMaxCompletionTokensRequestBody }
@@ -240,8 +246,13 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
         apiKey,
         baseURL: customEndpoint,
         // allowlist だけ書き換える。gpt-4 世代は max_completion_tokens を拒否する。
+        // 既存の能動的書き換えは内側に残し、その外側で 400 を 1 回だけ修復する。
         ...(compat.rewriteMaxTokensTo === 'max_completion_tokens'
-          ? { fetch: withMaxCompletionTokensRewrite(fetch) }
+          ? {
+              fetch: createOpenAIWireGuardFetch(
+                withMaxCompletionTokensRewrite(fetch),
+              ),
+            }
           : {}),
       });
       // Azure の gpt-4 世代は Responses の max_output_tokens を拒否する実績があるため、

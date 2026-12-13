@@ -101,10 +101,11 @@ describe("getModel", () => {
     };
     const model = getModel(config) as any;
     expect(model).toEqual({ provider: "openai", modelId: "gpt-4o" });
-    // openai は wire の書き換えをしない（SDK 既定の max_tokens を維持）ため fetch を注入しない。
+    // openai は SDK 既定の wire を維持するが、400 を 1 回だけ修復するガード fetch を注入する。
     expect(createOpenAI).toHaveBeenCalledWith({
       apiKey: "sk-test",
       baseURL: undefined,
+      fetch: expect.any(Function),
     });
   });
 
@@ -205,6 +206,7 @@ describe("getModel", () => {
       name: "openai-compatible",
       baseURL: "https://my-proxy.example.com/v1",
       apiKey: "custom-key",
+      fetch: expect.any(Function),
     });
   });
 
@@ -504,8 +506,9 @@ describe("getModel — all 9 providers", () => {
     );
   });
 
-  it("routes openai-compatible through the desktop sidecar (baseURL + token fetch)", () => {
+  it("routes openai-compatible through the desktop sidecar (baseURL + token fetch)", async () => {
     isDesktopEnvMock.mockReturnValue(true);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
 
     const model = getModel(COMPLETE_CONFIGS["openai-compatible"]) as unknown as ModelLike;
     expect(model.modelId).toBe("my-model");
@@ -513,18 +516,33 @@ describe("getModel — all 9 providers", () => {
     const calls = vi.mocked(createOpenAICompatible).mock.calls;
     const opts = calls[calls.length - 1][0];
     expect(opts.baseURL).toBe(`${sidecarBase()}/v1`);
-    expect(opts.fetch).toBe(sidecarFetchWithToken);
+    expect(opts.fetch).toBeTypeOf("function");
+
+    await opts.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "my-model" }),
+    });
+    expect(sidecarFetchWithToken).toHaveBeenCalled();
   });
 
-  it("routes openai-compatible through the plain web fetch (custom endpoint, no token fetch)", () => {
+  it("routes openai-compatible through the plain web fetch (custom endpoint, no token fetch)", async () => {
     isDesktopEnvMock.mockReturnValue(false);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
 
     getModel(COMPLETE_CONFIGS["openai-compatible"]);
 
     const calls = vi.mocked(createOpenAICompatible).mock.calls;
     const opts = calls[calls.length - 1][0];
     expect(opts.baseURL).toBe("https://my-proxy.example.com/v1");
-    expect(opts.fetch).toBeUndefined();
+    expect(opts.fetch).toBeTypeOf("function");
+
+    await opts.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "my-model" }),
+    });
+    expect(sidecarFetchWithToken).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("routes desktop ollama through the sidecar local proxy with x-local-endpoint", async () => {
