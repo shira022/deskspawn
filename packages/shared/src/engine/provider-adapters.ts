@@ -15,6 +15,8 @@ import { createVertex } from '@ai-sdk/google-vertex/edge';
 import type { LanguageModel } from 'ai';
 import type { ProviderConfig } from '@deskspawn/ai-core';
 import type { ModelCompat } from './model-capabilities';
+import { createOpenAIWireGuardFetch } from './openai-wire-guard';
+import type { OpenAIWireGuardOptions } from './openai-wire-guard';
 import { sidecarBase, sidecarFetchWithToken } from '../lib/sidecar';
 import { isDesktopEnv } from '../lib/platform';
 
@@ -28,6 +30,18 @@ const LOCAL_MODEL_CHAT_ENDPOINTS = {
   'lm-studio': 'http://localhost:1234/v1',
 } as const;
 
+function wireGuardOptions(options: OpenAIWireGuardOptions = {}): OpenAIWireGuardOptions {
+  return {
+    ...options,
+    ...(import.meta.env?.DEV
+      ? {
+          onRepair: (info: { keys: string[]; status: number }) =>
+            console.debug('[wire-guard]', info),
+        }
+      : {}),
+  };
+}
+
 /**
  * デスクトップ用: サイドカーの /local/v1 プロキシへ x-local-endpoint を付与して
  * 転送する fetch ラッパー。WebView2 の CORS を回避しつつ H1 トークンも付与する。
@@ -37,37 +51,6 @@ function createLocalProxyFetch(endpoint: string) {
     const headers = new Headers(init?.headers);
     headers.set('x-local-endpoint', endpoint);
     return sidecarFetchWithToken(input, { ...init, headers });
-  };
-}
-
-/** openai-compatible 専用: 新旧の max tokens フィールドを同時に送らないよう、古い方を新しい方へ移す。 */
-export function toMaxCompletionTokensRequestBody(
-  body: Record<string, any>,
-): Record<string, any> {
-  const { max_tokens, ...rest } = body;
-  // 既に max_completion_tokens が来ていればそれを優先し、max_tokens は捨てる。
-  if (rest.max_completion_tokens === undefined && max_tokens !== undefined) {
-    rest.max_completion_tokens = max_tokens;
-  }
-  return rest;
-}
-
-type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-
-/** transformRequestBody 非対応のプロバイダ用: 共通の書き換え関数を fetch 層で適用する。 */
-function withMaxCompletionTokensRewrite(next: FetchLike): FetchLike {
-  return async (input, init) => {
-    if (typeof init?.body !== 'string') return next(input, init);
-    let body: Record<string, any>;
-    try {
-      body = JSON.parse(init.body) as Record<string, any>;
-    } catch {
-      return next(input, init);
-    }
-    return next(input, {
-      ...init,
-      body: JSON.stringify(toMaxCompletionTokensRequestBody(body)),
-    });
   };
 }
 
@@ -81,11 +64,13 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
           'OpenAI API key is not configured. Please enter your API key in the settings.',
         );
       }
-      // wire の max tokens フィールドは SDK 側がモデル世代で選ぶ（gpt-4系=max_tokens、
-      // o-series / responses=max_completion_tokens）。ここでは書き換えない。
+      // openai は SDK が wire を選ぶため事前書き換えはせず、エラー駆動のみ。
+      // 判定が外れても 400 を 1 回だけ黙って修復できるよう、ガードを常に付ける。
+      // responses 経路でも同じガードでよい（max_output_tokens は書き換え対象外）。
       const client = createOpenAI({
         apiKey,
         baseURL: customEndpoint,
+        fetch: createOpenAIWireGuardFetch(wireGuardOptions()),
       });
       // gpt-5 前方一致では gpt-6 以降を拾えないため、解決済みの protocol を使う。
       return (compat.protocol === 'responses' ? client.responses(model) : client.chat(model)) as unknown as LanguageModel;
@@ -129,6 +114,7 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
     },
   },
 
+  // ollama / lm-studio は compat 判定も事前書き換えも無く max_tokens 固定のため対象外。
   ollama: {
     provider: 'ollama',
     build(config) {
@@ -192,12 +178,15 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
         baseURL: isDesktop ? `${sidecarBase()}/v1` : customEndpoint,
         apiKey,
         // H1: サイドカープロキシには X-DeskSpawn-Token 必須（無いと401）。
-        // Web（素のfetch）ではトークン不要なので undefined のまま。
-        fetch: isDesktop ? sidecarFetchWithToken : undefined,
-        // 新しいフィールドしか受け付けない modern ID だけ max_tokens を書き換える。
-        ...(compat.rewriteMaxTokensTo === 'max_completion_tokens'
-          ? { transformRequestBody: toMaxCompletionTokensRequestBody }
-          : {}),
+        // Web（素のfetch）ではトークン不要なので baseFetch は省略する。
+        // ガードは外側、sidecar トークン付与は内側（デスクトップのみ）。
+        // 事前書き換えは guard の rewriteMaxCompletionTokens に一本化する。
+        fetch: createOpenAIWireGuardFetch(
+          wireGuardOptions({
+            ...(isDesktop ? { baseFetch: sidecarFetchWithToken } : {}),
+            rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
+          }),
+        ),
       });
       return client.chatModel(model) as unknown as LanguageModel;
     },
@@ -236,13 +225,16 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
           'Azure Foundry endpoint is not configured. Please enter your endpoint URL in the settings.',
         );
       }
+      // compat 判定が外れても無防備にならないよう、分岐の外で常にガードを付ける。
+      // allowlist だけ初回から書き換え、gpt-4 世代はそのまま送る（拒否されるため）。
       const client = createAzure({
         apiKey,
         baseURL: customEndpoint,
-        // allowlist だけ書き換える。gpt-4 世代は max_completion_tokens を拒否する。
-        ...(compat.rewriteMaxTokensTo === 'max_completion_tokens'
-          ? { fetch: withMaxCompletionTokensRewrite(fetch) }
-          : {}),
+        fetch: createOpenAIWireGuardFetch(
+          wireGuardOptions({
+            rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
+          }),
+        ),
       });
       // Azure の gpt-4 世代は Responses の max_output_tokens を拒否する実績があるため、
       // chat 経由で wire を制御する（書き換えは compat 側で allowlist に限定）。
