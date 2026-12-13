@@ -172,6 +172,102 @@ const ERROR_CASES = [
     expected: { model: "gpt-4o", max_tokens: 64 },
     retry: false,
   },
+  {
+    name: "13. Unrecognized request argument（param/code null）は max_tokens へ戻す",
+    text: '{"error":{"message":"Unrecognized request argument supplied: max_completion_tokens","type":"invalid_request_error","param":null,"code":null}}',
+    status: 400,
+    sent: { model: "x", max_completion_tokens: 64 },
+    expected: { model: "x", max_tokens: 64 },
+    retry: true,
+  },
+  {
+    name: "14. Unrecognized request argument の temperature を削除",
+    text: '{"error":{"message":"Unrecognized request argument supplied: temperature","type":"invalid_request_error","param":null,"code":null}}',
+    status: 400,
+    sent: { model: "x", temperature: 0.2, max_tokens: 64 },
+    expected: { model: "x", max_tokens: 64 },
+    retry: true,
+  },
+  {
+    name: "15. LiteLLM ラップ形の Unrecognized request argument で再送",
+    text: JSON.stringify({
+      error: {
+        message:
+          "litellm.BadRequestError: OpenAIException - Unrecognized request argument supplied: max_completion_tokens",
+        type: "invalid_request_error",
+        param: null,
+        code: null,
+      },
+    }),
+    status: 400,
+    sent: { model: "x", max_completion_tokens: 64 },
+    expected: { model: "x", max_tokens: 64 },
+    retry: true,
+  },
+  {
+    name: "16. Azure 形（code BadRequest）の Unrecognized request argument で再送",
+    text: '{"error":{"message":"Unrecognized request argument supplied: max_completion_tokens","code":"BadRequest","param":null}}',
+    status: 400,
+    sent: { model: "x", max_completion_tokens: 64 },
+    expected: { model: "x", max_tokens: 64 },
+    retry: true,
+  },
+  {
+    name: "17. Invalid value for 'temperature' は再送しない",
+    text: '{"message":"Invalid value for \'temperature\': 5.0 is not supported. Supported values are 0 to 2.","param":"temperature","code":null}',
+    status: 400,
+    sent: { model: "x", temperature: 5, max_tokens: 64 },
+    expected: { model: "x", temperature: 5, max_tokens: 64 },
+    retry: false,
+  },
+  {
+    name: "18. must be <= 2 の値エラーはキーから 32 文字超でも再送しない",
+    text: '{"message":"\'temperature\' is not supported by this model, must be <= 2","param":"temperature","code":null}',
+    status: 400,
+    sent: { model: "x", temperature: 0.2, max_tokens: 64 },
+    expected: { model: "x", temperature: 0.2, max_tokens: 64 },
+    retry: false,
+  },
+  {
+    name: "19. gpt-5 の Unsupported value は値エラー語が無く修復を維持",
+    text: errorText("Unsupported value: 'temperature' does not support 0.2 with this model"),
+    status: 400,
+    sent: { model: "x", temperature: 0.2, max_tokens: 64 },
+    expected: { model: "x", max_tokens: 64 },
+    retry: true,
+  },
+  {
+    name: "20. context_length_exceeded（param: messages）は再送しない",
+    text: JSON.stringify({
+      error: {
+        message:
+          "This model's maximum context length is 128000 tokens. However, you requested 130000 tokens (128000 in the messages, 2000 in the completion). Please reduce the length of the messages or completion.",
+        type: "invalid_request_error",
+        param: "messages",
+        code: "context_length_exceeded",
+      },
+    }),
+    status: 400,
+    sent: { model: "gpt-4o", max_tokens: 64 },
+    expected: { model: "gpt-4o", max_tokens: 64 },
+    retry: false,
+  },
+  {
+    name: "21. content_filter（param: null）は再送しない",
+    text: JSON.stringify({
+      error: {
+        message:
+          "The response was filtered due to the prompt triggering our Azure OpenAI's content management policy.",
+        type: "content_filter",
+        param: null,
+        code: "content_filter",
+      },
+    }),
+    status: 400,
+    sent: { model: "gpt-4o", max_tokens: 64 },
+    expected: { model: "gpt-4o", max_tokens: 64 },
+    retry: false,
+  },
 ];
 
 describe("createOpenAIWireGuardFetch", () => {
@@ -297,6 +393,40 @@ describe("createOpenAIWireGuardFetch", () => {
     expect(result.status).toBe(200);
   });
 
+  it("onRepair は再送が < 400 のときだけ呼ばれる", async () => {
+    const firstText = errorText("'max_tokens' is not supported. Use 'max_completion_tokens'.");
+    const failed = baseFetch(errorResponse(firstText), errorResponse(errorText("still bad")));
+    const failedRepair = vi.fn();
+    await createOpenAIWireGuardFetch({ baseFetch: failed, onRepair: failedRepair })(
+      URL,
+      post({ model: "x", max_tokens: 64 }),
+    );
+    expect(failedRepair).not.toHaveBeenCalled();
+
+    const succeeded = baseFetch(errorResponse(firstText), okResponse());
+    const succeededRepair = vi.fn();
+    await createOpenAIWireGuardFetch({ baseFetch: succeeded, onRepair: succeededRepair })(
+      URL,
+      post({ model: "x", max_tokens: 64 }),
+    );
+    expect(succeededRepair).toHaveBeenCalledTimes(1);
+  });
+
+  it("再送失敗時に再送レスポンスの body をキャンセルする", async () => {
+    const firstText = errorText("'max_tokens' is not supported. Use 'max_completion_tokens'.");
+    const first = errorResponse(firstText);
+    const second = errorResponse(errorText("still bad"));
+    const cancel = vi.spyOn(second.body!, "cancel").mockResolvedValue(undefined);
+    const base = baseFetch(first, second);
+    const guarded = createOpenAIWireGuardFetch({ baseFetch: base });
+
+    const result = await guarded(URL, post({ model: "x", max_tokens: 64 }));
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe(400);
+    expect(await result.text()).toBe(firstText);
+  });
+
   it("signal を再送にも引き継ぐ", async () => {
     const base = baseFetch(
       errorResponse(errorText("'max_tokens' is not supported. Use 'max_completion_tokens'.")),
@@ -341,6 +471,35 @@ describe("createOpenAIWireGuardFetch", () => {
     expect(await result.text()).toBe(text);
   });
 
+  it("content-length が小さくても実バイトが 64KB 超なら素通しする", async () => {
+    const text = errorText("'max_tokens' is not supported.") + "x".repeat(64 * 1024);
+    const original = errorResponse(text, 400, { contentLength: 10 });
+    const base = baseFetch(original);
+    const guarded = createOpenAIWireGuardFetch({ baseFetch: base });
+
+    const result = await guarded(URL, post({ model: "x", max_tokens: 64 }));
+
+    expect(vi.mocked(base)).toHaveBeenCalledTimes(1);
+    expect(result).toBe(original);
+    expect(result.bodyUsed).toBe(false);
+  });
+
+  it("content-encoding 付きの 400 は本文を読まず素通しする", async () => {
+    const original = errorResponse(
+      errorText("'max_tokens' is not supported. Use 'max_completion_tokens'."),
+      400,
+      { headers: { "content-encoding": "gzip" } },
+    );
+    const base = baseFetch(original);
+    const guarded = createOpenAIWireGuardFetch({ baseFetch: base });
+
+    const result = await guarded(URL, post({ model: "x", max_tokens: 64 }));
+
+    expect(vi.mocked(base)).toHaveBeenCalledTimes(1);
+    expect(result).toBe(original);
+    expect(result.bodyUsed).toBe(false);
+  });
+
   it("非 JSON の 400 は本文を読まず素通しする", async () => {
     const original = errorResponse(
       "'max_tokens' is not supported. Use 'max_completion_tokens'.",
@@ -356,34 +515,37 @@ describe("createOpenAIWireGuardFetch", () => {
     expect(result).toBe(original);
   });
 
-  it("再送で authorization を保持し転送系ヘッダを落とす", async () => {
-    const base = baseFetch(
-      errorResponse(errorText("'max_tokens' is not supported. Use 'max_completion_tokens'.")),
-      okResponse(),
-    );
-    const guarded = createOpenAIWireGuardFetch({ baseFetch: base });
+  it.each(["authorization", "api-key", "x-api-key", "Ocp-Apim-Subscription-Key"])(
+    "再送で %s を保持し転送系ヘッダを落とす",
+    async (name) => {
+      const base = baseFetch(
+        errorResponse(errorText("'max_tokens' is not supported. Use 'max_completion_tokens'.")),
+        okResponse(),
+      );
+      const guarded = createOpenAIWireGuardFetch({ baseFetch: base });
 
-    await guarded(
-      URL,
-      post(
-        { model: "x", max_tokens: 64 },
-        {
-          authorization: "Bearer sk-test",
-          "content-length": "123",
-          "content-encoding": "gzip",
-          "content-md5": "abc",
-          digest: "sha256=def",
-        },
-      ),
-    );
+      await guarded(
+        URL,
+        post(
+          { model: "x", max_tokens: 64 },
+          {
+            [name]: "sk-test",
+            "content-length": "123",
+            "content-encoding": "gzip",
+            "content-md5": "abc",
+            digest: "sha256=def",
+          },
+        ),
+      );
 
-    expect(vi.mocked(base)).toHaveBeenCalledTimes(2);
-    const headers = new Headers(vi.mocked(base).mock.calls[1][1]?.headers);
-    expect(headers.get("authorization")).toBe("Bearer sk-test");
-    for (const name of ["content-length", "content-encoding", "content-md5", "digest"]) {
-      expect(headers.has(name)).toBe(false);
-    }
-  });
+      expect(vi.mocked(base)).toHaveBeenCalledTimes(2);
+      const headers = new Headers(vi.mocked(base).mock.calls[1][1]?.headers);
+      expect(headers.get(name)).toBe("sk-test");
+      for (const dropped of ["content-length", "content-encoding", "content-md5", "digest"]) {
+        expect(headers.has(dropped)).toBe(false);
+      }
+    },
+  );
 
   it("Request 入力（init.body 無し）でボディを読み URL + init に正規化して再送する", async () => {
     const base = baseFetch(
@@ -517,6 +679,46 @@ describe("createOpenAIWireGuardFetch", () => {
     expect(headers.get("authorization")).toBe("Bearer sk-test");
     for (const name of ["content-length", "content-encoding", "content-md5", "digest"]) {
       expect(headers.has(name)).toBe(false);
+    }
+  });
+
+  it("headers 未指定なら再送にも undefined を渡す", async () => {
+    const base = baseFetch(
+      errorResponse(errorText("'max_tokens' is not supported. Use 'max_completion_tokens'.")),
+      okResponse(),
+    );
+    const guarded = createOpenAIWireGuardFetch({ baseFetch: base });
+
+    await guarded(URL, {
+      method: "POST",
+      body: JSON.stringify({ model: "x", max_tokens: 64 }),
+    });
+
+    expect(vi.mocked(base)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(base).mock.calls[1][1]?.headers).toBeUndefined();
+  });
+
+  it("Request.clone() が失敗したら素のリクエストを 1 回だけ送る", async () => {
+    const original = errorResponse(errorText("'max_tokens' is not supported."));
+    const base = baseFetch(original);
+    const guarded = createOpenAIWireGuardFetch({ baseFetch: base });
+    const request = new Request(URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "x", max_tokens: 64 }),
+    });
+    const clone = vi.spyOn(Request.prototype, "clone").mockImplementationOnce(() => {
+      throw new Error("clone failed");
+    });
+
+    try {
+      const result = await guarded(request);
+
+      expect(vi.mocked(base)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(base).mock.calls[0][0]).toBe(request);
+      expect(result).toBe(original);
+    } finally {
+      clone.mockRestore();
     }
   });
 

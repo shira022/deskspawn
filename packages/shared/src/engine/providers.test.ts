@@ -935,11 +935,54 @@ describe("getModel — capability-aware routing", () => {
     expect(Object.isFrozen(PROVIDERS)).toBe(true);
   });
 
-  it("ollama / lm-studio には transform を渡さず現行 wire を維持する", () => {
-    getModel({ provider: "ollama", model: "llama3.2" });
-    expect(lastOpenAICompatibleOptions().transformRequestBody).toBeUndefined();
+  it("ollama / lm-studio は送信ボディを {model, max_tokens} のまま維持する", async () => {
+    isDesktopEnvMock.mockReturnValue(true);
 
-    getModel({ provider: "lm-studio", model: "qwen2.5-7b-instruct" });
-    expect(lastOpenAICompatibleOptions().transformRequestBody).toBeUndefined();
+    for (const config of [
+      { provider: "ollama", model: "llama3.2" },
+      { provider: "lm-studio", model: "qwen2.5-7b-instruct" },
+    ] as ProviderConfig[]) {
+      getModel(config);
+      const body = await sentBodyFor(lastOpenAICompatibleOptions(), config.model);
+      expect(body).toEqual({ model: config.model, max_tokens: 4096 });
+    }
+  });
+
+  it("desktop 合成の openai-compatible は再送でも X-DeskSpawn-Token を付与する", async () => {
+    isDesktopEnvMock.mockReturnValue(true);
+    const tokens: Array<string | null> = [];
+    const responses = [
+      new Response(
+        JSON.stringify({
+          error: {
+            message: "'max_tokens' is not supported with this model. Use 'max_completion_tokens'.",
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      ),
+      new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    ];
+    const fetchStub = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      headers.set("X-DeskSpawn-Token", "sidecar-token");
+      tokens.push(headers.get("X-DeskSpawn-Token"));
+      return responses.shift()!;
+    });
+    vi.stubGlobal("fetch", fetchStub);
+
+    getModel(COMPLETE_CONFIGS["openai-compatible"]);
+    const opts = lastOpenAICompatibleOptions();
+    const result = await opts.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "my-model", max_tokens: 64 }),
+    });
+
+    expect(tokens).toEqual(["sidecar-token", "sidecar-token"]);
+    expect(JSON.parse(String(fetchStub.mock.calls[1][1]?.body))).toEqual({
+      model: "my-model",
+      max_completion_tokens: 64,
+    });
+    expect(result.status).toBe(200);
   });
 });

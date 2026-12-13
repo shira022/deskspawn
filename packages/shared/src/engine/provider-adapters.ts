@@ -29,6 +29,20 @@ const LOCAL_MODEL_CHAT_ENDPOINTS = {
   'lm-studio': 'http://localhost:1234/v1',
 } as const;
 
+function wireGuardOptions(
+  options: Parameters<typeof createOpenAIWireGuardFetch>[0] = {},
+): Parameters<typeof createOpenAIWireGuardFetch>[0] {
+  return {
+    ...options,
+    ...(import.meta.env?.DEV
+      ? {
+          onRepair: (info: { keys: string[]; status: number }) =>
+            console.debug('[wire-guard]', info),
+        }
+      : {}),
+  };
+}
+
 /**
  * デスクトップ用: サイドカーの /local/v1 プロキシへ x-local-endpoint を付与して
  * 転送する fetch ラッパー。WebView2 の CORS を回避しつつ H1 トークンも付与する。
@@ -57,7 +71,7 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
       const client = createOpenAI({
         apiKey,
         baseURL: customEndpoint,
-        fetch: createOpenAIWireGuardFetch(),
+        fetch: createOpenAIWireGuardFetch(wireGuardOptions()),
       });
       // gpt-5 前方一致では gpt-6 以降を拾えないため、解決済みの protocol を使う。
       return (compat.protocol === 'responses' ? client.responses(model) : client.chat(model)) as unknown as LanguageModel;
@@ -167,11 +181,13 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
         // H1: サイドカープロキシには X-DeskSpawn-Token 必須（無いと401）。
         // Web（素のfetch）ではトークン不要なので baseFetch は省略する。
         // ガードは外側、sidecar トークン付与は内側（デスクトップのみ）。
-        fetch: createOpenAIWireGuardFetch({
-          ...(isDesktop ? { baseFetch: sidecarFetchWithToken } : {}),
-          rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
-        }),
         // 事前書き換えは guard の rewriteMaxCompletionTokens に一本化する。
+        fetch: createOpenAIWireGuardFetch(
+          wireGuardOptions({
+            ...(isDesktop ? { baseFetch: sidecarFetchWithToken } : {}),
+            rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
+          }),
+        ),
       });
       return client.chatModel(model) as unknown as LanguageModel;
     },
@@ -215,9 +231,11 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
       const client = createAzure({
         apiKey,
         baseURL: customEndpoint,
-        fetch: createOpenAIWireGuardFetch({
-          rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
-        }),
+        fetch: createOpenAIWireGuardFetch(
+          wireGuardOptions({
+            rewriteMaxCompletionTokens: compat.rewriteMaxTokensTo === 'max_completion_tokens',
+          }),
+        ),
       });
       // Azure の gpt-4 世代は Responses の max_output_tokens を拒否する実績があるため、
       // chat 経由で wire を制御する（書き換えは compat 側で allowlist に限定）。
