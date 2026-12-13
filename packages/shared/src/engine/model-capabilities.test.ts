@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   resolveModelCompat,
-  isOpenAIReasoningEraModelId,
   DEFAULT_COMPAT,
   type ModelCompat,
   type ResolveModelCompatInput,
@@ -36,14 +35,18 @@ const CASES: Case[] = [
     },
   },
   {
-    name: 'openai + gpt-5-chat-latest → chat に残す（responses 非対応）',
+    name: 'openai + gpt-5-chat-latest → chat を維持し temperature を落とす（未検証のため安全側）',
     input: { provider: 'openai', model: 'gpt-5-chat-latest' },
-    expected: DEFAULT_CHAT,
+    expected: {
+      protocol: 'chat', supportsTemperature: false, source: 'pattern',
+    },
   },
   {
-    name: 'openai + gpt-5.1-chat-latest → 小数付き chat も chat に残す',
+    name: 'openai + gpt-5.1-chat-latest → 小数付き chat も同様に temperature を落とす',
     input: { provider: 'openai', model: 'gpt-5.1-chat-latest' },
-    expected: DEFAULT_CHAT,
+    expected: {
+      protocol: 'chat', supportsTemperature: false, source: 'pattern',
+    },
   },
   {
     name: 'openai + gpt-4o → 既定のまま（SDK が max_tokens を選ぶ）',
@@ -182,18 +185,35 @@ describe('resolveModelCompat', () => {
     },
   );
 
-  it('override が ID パターンより優先され source も更新される', () => {
+  it('override の protocol が ID パターンより優先され source も更新される', () => {
     const result = resolveModelCompat({
       provider: 'openai',
       model: 'gpt-6-luna',
-      override: { rewriteMaxTokensTo: 'max_completion_tokens', protocol: 'chat' },
+      override: { protocol: 'chat' },
     });
     expect(result).toEqual({
       protocol: 'chat',
-      rewriteMaxTokensTo: 'max_completion_tokens',
       supportsTemperature: false,
       source: 'user-override',
     });
+  });
+
+  it('azure-foundry の protocol override は無視され source も更新されない', () => {
+    const result = resolveModelCompat({
+      provider: 'azure-foundry',
+      model: 'gpt-4o',
+      override: { protocol: 'responses' },
+    });
+    expect(result.protocol).toBe('chat');
+    expect(result.source).not.toBe('user-override');
+  });
+
+  it('openai の rewriteMaxTokensTo override は SDK が決めるため無視される', () => {
+    expect(resolveModelCompat({
+      provider: 'openai',
+      model: 'gpt-4o',
+      override: { rewriteMaxTokensTo: 'max_completion_tokens' },
+    })).toEqual(DEFAULT_CHAT);
   });
 
   it('override の rewriteMaxTokensTo: max_tokens が書き換えを無効化する', () => {
@@ -281,9 +301,16 @@ describe('DEFAULT_COMPAT', () => {
       expect(resolveModelCompat({ provider, model: 'gpt-4o' })).toEqual(expected);
     }
   });
+
+  it('参照共有されず Object.freeze 済み', () => {
+    expect(Object.isFrozen(DEFAULT_COMPAT)).toBe(true);
+    const a = resolveModelCompat({ provider: 'openai', model: 'gpt-4o' });
+    const b = resolveModelCompat({ provider: 'openai', model: 'gpt-4o' });
+    expect(a).not.toBe(b);
+  });
 });
 
-describe('isOpenAIReasoningEraModelId', () => {
+describe('resolveModelCompat の reasoning era 判定（openai-compatible の書き換えで担保）', () => {
   it.each([
     ['gpt-6-luna', true],
     ['gpt5-turbo', true],
@@ -297,6 +324,7 @@ describe('isOpenAIReasoningEraModelId', () => {
     ['gpt-4o', false],
     ['gpt-35-turbo', false],
   ] as const)('%s → %s', (model, expected) => {
-    expect(isOpenAIReasoningEraModelId(model)).toBe(expected);
+    const compat = resolveModelCompat({ provider: 'openai-compatible', model });
+    expect(compat.rewriteMaxTokensTo === 'max_completion_tokens').toBe(expected);
   });
 });

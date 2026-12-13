@@ -744,7 +744,6 @@ export function useChatStream(): UseChatStreamReturn {
         const compat = resolveModelCompat({
           provider: cfg.provider,
           model: cfg.model,
-          override: cfg.modelCompat,
         });
         const model = getModel({
           provider: cfg.provider,

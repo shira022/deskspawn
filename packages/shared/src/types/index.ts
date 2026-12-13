@@ -3,7 +3,6 @@
 // ============================================================
 
 import type { LanguageCode } from "../lib/languages";
-import type { ModelCompatOverride } from "@deskspawn/ai-core";
 
 /** 対応 AI プロバイダー ID（aegis-agent の ProviderId と完全一致） */
 export type ProviderKind =
@@ -30,8 +29,6 @@ export interface AiConfig {
   customEndpoint?: string;
   /** AWS region (for aws-bedrock) / GCP region (for gcp-vertexai) */
   region?: string;
-  /** プロバイダ/モデル互換の手動上書き（ai-core の ModelCompatOverride と同じ形） */
-  modelCompat?: ModelCompatOverride;
   /** エージェントの最大ステップ数（動的ステップ管理のベース値として使用） */
   maxSteps?: number;
   /**

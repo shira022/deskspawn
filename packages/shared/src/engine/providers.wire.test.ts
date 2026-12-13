@@ -92,9 +92,9 @@ describe("provider wire golden — 実 @ai-sdk クライアントの送出内容
     expect(body).not.toHaveProperty("temperature");
   });
 
-  it("openai + gpt-5-chat-latest → chat の max_tokens を維持（Responses 非対応）", async () => {
+  it("openai + gpt-5-chat-latest → chat の max_tokens を維持し temperature なし", async () => {
     // gpt-5-chat* は Responses API に対応しないため、SDK の chat 経由を使う。
-    // ここでは書き換えず、実測どおり max_tokens が送出されることを固定する。
+    // temperature の受付は未検証のため安全側で送らない。max_tokens は書き換えない。
     const { url, body } = await send({
       provider: "openai", model: "gpt-5-chat-latest", apiKey: "sk-test",
     });
@@ -102,7 +102,7 @@ describe("provider wire golden — 実 @ai-sdk クライアントの送出内容
     expect(url).toBe("https://api.openai.com/v1/chat/completions");
     expect(body.max_tokens).toBe(64);
     expect(body).not.toHaveProperty("max_completion_tokens");
-    expect(body.temperature).toBe(0.2);
+    expect(body).not.toHaveProperty("temperature");
   });
 
   it("google + gemini-2.5-pro → generationConfig.maxOutputTokens（トップレベルに max_tokens なし）", async () => {

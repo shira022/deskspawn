@@ -29,20 +29,13 @@ type ProviderDefaults = Pick<
 // 既定は変更前と同じ chat。responses に倒すのは ID パターンの gpt-5〜9 と o-series だけ。
 // rewriteMaxTokensTo は未設定が既定（= 書き換えない）。pattern が modern ID に設定し、
 // override の 'max_tokens' で明示的に無効化できる。
-export const DEFAULT_COMPAT: ProviderDefaults = {
+export const DEFAULT_COMPAT: Readonly<ProviderDefaults> = Object.freeze({
   protocol: 'chat',
   supportsTemperature: true,
-};
+});
 
-// 将来プロバイダ固有の差分が出た場合だけここに追加する（現状 9 種すべて共通）。
-const PROVIDER_COMPAT_OVERRIDES: Record<string, Partial<ProviderDefaults>> = {};
-
-function resolveDefaults(provider: string): ProviderDefaults {
-  const override = hasOwn(PROVIDER_COMPAT_OVERRIDES, provider)
-    ? PROVIDER_COMPAT_OVERRIDES[provider]
-    : undefined;
-  return override ? { ...DEFAULT_COMPAT, ...override } : DEFAULT_COMPAT;
-}
+// 将来プロバイダ固有の差分が必要になったら
+// Partial<Record<ProviderKind, Partial<ProviderDefaults>>> で戻す（現状は全プロバイダ共通）。
 
 const GPT_5_TO_9 = /(^|[^a-z0-9])gpt-?[5-9](?=$|[^a-z0-9])/;
 // gpt-5-chat / gpt-5.1-chat 系は Responses 非対応のため除外する。
@@ -83,14 +76,23 @@ function isOpenAIResponsesEraModelId(model: string): boolean {
   return GPT_5_TO_9.test(id) && !GPT_5_CHAT.test(id);
 }
 
-export function isOpenAIReasoningEraModelId(model: string): boolean {
+function isOpenAIReasoningEraModelId(model: string): boolean {
   // gpt-5-chat* の除外は isOpenAIResponsesEraModelId に集約している。
   return isOpenAIResponsesEraModelId(model) || O_SERIES.test(model.toLowerCase());
 }
 
-function applyOverride(compat: ModelCompat, override: Partial<ModelCompat>): void {
+function applyOverride(
+  compat: ModelCompat,
+  override: Partial<ModelCompat>,
+  provider: string,
+): void {
   let applied = false;
   for (const key of OVERRIDE_KEYS) {
+    // protocol は OpenAI SDK が決めるため openai 以外では無視する。
+    if (key === 'protocol' && provider !== 'openai') continue;
+    // rewriteMaxTokensTo は adapter が書き換える先なので openai では無視する。
+    if (key === 'rewriteMaxTokensTo'
+      && provider !== 'openai-compatible' && provider !== 'azure-foundry') continue;
     const value = readValidated(override, key);
     if (value === undefined) continue;
     Object.defineProperty(compat, key, {
@@ -108,11 +110,16 @@ function applyOverride(compat: ModelCompat, override: Partial<ModelCompat>): voi
 /** 解決順: プロバイダ既定 → ID パターン → ユーザー上書き。 */
 export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat {
   const { provider, model, override } = input;
-  const compat: ModelCompat = { ...resolveDefaults(provider), source: 'provider-default' };
+  const compat: ModelCompat = { ...DEFAULT_COMPAT, source: 'provider-default' };
 
   if (provider === 'openai') {
     if (isOpenAIResponsesEraModelId(model)) {
       compat.protocol = 'responses';
+      compat.supportsTemperature = false;
+      compat.source = 'pattern';
+    } else if (GPT_5_CHAT.test(model.toLowerCase())) {
+      // gpt-5-chat* は Responses 非対応のため protocol は chat を維持。
+      // temperature の受付は未検証のため安全側で false にする（gpt-5 と同じ扱い）。
       compat.supportsTemperature = false;
       compat.source = 'pattern';
     } else if (isOpenAIReasoningEraModelId(model)) {
@@ -121,7 +128,6 @@ export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat 
       compat.supportsTemperature = false;
       compat.source = 'pattern';
     }
-    // gpt-5-chat* は Responses 非対応のため chat に残す（isOpenAIResponsesEraModelId で除外）。
     // それ以外（gpt-4o / gpt-4.1 / gpt-3.5 / 未知ID）も既定のまま何もしない。
     // openai は SDK がモデル世代に応じて max_tokens / max_completion_tokens を選ぶため書き換えない。
   } else if (provider === 'openai-compatible' || provider === 'azure-foundry') {
@@ -135,7 +141,7 @@ export function resolveModelCompat(input: ResolveModelCompatInput): ModelCompat 
     }
   }
 
-  if (override) applyOverride(compat, override);
+  if (override) applyOverride(compat, override, provider);
 
   return compat;
 }
