@@ -948,9 +948,8 @@ describe("getModel — capability-aware routing", () => {
     }
   });
 
-  it("desktop 合成の openai-compatible は再送でも X-DeskSpawn-Token を付与する", async () => {
+  it("desktop 合成の openai-compatible は再送でも sidecarFetchWithToken を通る", async () => {
     isDesktopEnvMock.mockReturnValue(true);
-    const tokens: Array<string | null> = [];
     const responses = [
       new Response(
         JSON.stringify({
@@ -962,12 +961,9 @@ describe("getModel — capability-aware routing", () => {
       ),
       new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
     ];
-    const fetchStub = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      headers.set("X-DeskSpawn-Token", "sidecar-token");
-      tokens.push(headers.get("X-DeskSpawn-Token"));
-      return responses.shift()!;
-    });
+    const fetchStub = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      responses.shift()!,
+    );
     vi.stubGlobal("fetch", fetchStub);
 
     getModel(COMPLETE_CONFIGS["openai-compatible"]);
@@ -978,7 +974,7 @@ describe("getModel — capability-aware routing", () => {
       body: JSON.stringify({ model: "my-model", max_tokens: 64 }),
     });
 
-    expect(tokens).toEqual(["sidecar-token", "sidecar-token"]);
+    expect(sidecarFetchWithToken).toHaveBeenCalledTimes(2);
     expect(JSON.parse(String(fetchStub.mock.calls[1][1]?.body))).toEqual({
       model: "my-model",
       max_completion_tokens: 64,

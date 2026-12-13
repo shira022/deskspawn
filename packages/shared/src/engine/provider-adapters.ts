@@ -16,6 +16,7 @@ import type { LanguageModel } from 'ai';
 import type { ProviderConfig } from '@deskspawn/ai-core';
 import type { ModelCompat } from './model-capabilities';
 import { createOpenAIWireGuardFetch } from './openai-wire-guard';
+import type { OpenAIWireGuardOptions } from './openai-wire-guard';
 import { sidecarBase, sidecarFetchWithToken } from '../lib/sidecar';
 import { isDesktopEnv } from '../lib/platform';
 
@@ -29,9 +30,7 @@ const LOCAL_MODEL_CHAT_ENDPOINTS = {
   'lm-studio': 'http://localhost:1234/v1',
 } as const;
 
-function wireGuardOptions(
-  options: Parameters<typeof createOpenAIWireGuardFetch>[0] = {},
-): Parameters<typeof createOpenAIWireGuardFetch>[0] {
+function wireGuardOptions(options: OpenAIWireGuardOptions = {}): OpenAIWireGuardOptions {
   return {
     ...options,
     ...(import.meta.env?.DEV
@@ -115,7 +114,7 @@ export const PROVIDERS: Readonly<Record<string, ProviderAdapter>> = Object.freez
     },
   },
 
-  // ollama / lm-studio は compat 判定も transform も無く max_tokens 固定のため対象外。
+  // ollama / lm-studio は compat 判定も事前書き換えも無く max_tokens 固定のため対象外。
   ollama: {
     provider: 'ollama',
     build(config) {
