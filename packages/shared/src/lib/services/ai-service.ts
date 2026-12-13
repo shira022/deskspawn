@@ -12,7 +12,7 @@ import type {
 } from "@deskspawn/ai-core";
 import { resolveModelCompat } from "../../engine/model-capabilities";
 import { buildCallSettings } from "../../engine/call-settings";
-import { getModelsForProvider } from "../../lib/models-fetcher";
+import { getModelCompatHints, getModelsForProvider } from "../../lib/models-fetcher";
 
 type ProvidersModule = typeof import("../../engine/providers");
 
@@ -39,6 +39,7 @@ export class WebAiService implements AiService {
     const compat = resolveModelCompat({
       provider: cfg.provider,
       model: cfg.model,
+      catalog: getModelCompatHints(cfg.provider, cfg.model),
       override: cfg.modelCompat,
     });
     const model = getModel(cfg, compat);
@@ -72,6 +73,7 @@ export class WebAiService implements AiService {
       const compat = resolveModelCompat({
         provider: cfg.provider,
         model: cfg.model,
+        catalog: getModelCompatHints(cfg.provider, cfg.model),
         override: cfg.modelCompat,
       });
       const model = getModel(cfg, compat);

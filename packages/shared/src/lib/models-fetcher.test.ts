@@ -1001,3 +1001,145 @@ describe("lookupModelCostById", () => {
     expect(cost!.output).toBe(15);
   });
 });
+
+describe("getModelCompatHints", () => {
+  let mockFetch: ReturnType<typeof vi.fn>;
+
+  function compatModel(id: string, over: Record<string, unknown> = {}) {
+    return {
+      id,
+      name: id,
+      reasoning: false,
+      temperature: true,
+      tool_call: true,
+      limit: { context: 8192, output: 2048 },
+      ...over,
+    };
+  }
+
+  const COMPAT_CATALOG = {
+    openai: {
+      name: "OpenAI",
+      npm: "@ai-sdk/openai",
+      models: {
+        "gpt-6-luna": compatModel("gpt-6-luna", {
+          name: "GPT-6 Luna",
+          reasoning: true,
+          provider: { npm: "@ai-sdk/openai", shape: "completions" },
+        }),
+        "gpt-6-luna-shaped": compatModel("gpt-6-luna-shaped", {
+          name: "GPT-6 Luna Shaped",
+          reasoning: true,
+          temperature: false,
+          provider: { npm: "@ai-sdk/openai-compatible", shape: "responses" },
+        }),
+        "gpt-6-luna-chat-compat": compatModel("gpt-6-luna-chat-compat", {
+          provider: { shape: "chat-completions" },
+        }),
+        "gpt-6-luna-noshape": compatModel("gpt-6-luna-noshape", {
+          reasoning: true,
+          temperature: false,
+        }),
+      },
+    },
+    "my-compatible": {
+      name: "My Compatible",
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "comp-model": compatModel("comp-model", {
+          provider: { shape: "completions" },
+        }),
+      },
+    },
+  };
+
+  beforeEach(() => {
+    mockFetch = vi.fn();
+    vi.stubGlobal("fetch", mockFetch);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function getModule() {
+    vi.resetModules();
+    return import("./models-fetcher");
+  }
+
+  async function loadCatalog() {
+    mockFetch.mockResolvedValueOnce(createJsonResponse(COMPAT_CATALOG));
+    const mod = await getModule();
+    await mod.getModelsForProvider("openai");
+    return mod;
+  }
+
+  it("maps the completions shape to chat (npm からの protocol 推定はしない)", async () => {
+    const { getModelCompatHints } = await loadCatalog();
+
+    expect(getModelCompatHints("openai", "gpt-6-luna")).toEqual({
+      protocol: "chat",
+      supportsReasoning: true,
+      supportsTemperature: true,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts the legacy chat-completions shape as chat", async () => {
+    const { getModelCompatHints } = await loadCatalog();
+
+    expect(getModelCompatHints("openai", "gpt-6-luna-chat-compat")).toEqual({
+      protocol: "chat",
+      supportsReasoning: false,
+      supportsTemperature: true,
+    });
+  });
+
+  it("uses chat for an openai-compatible provider declaring the completions shape", async () => {
+    const { getModelCompatHints } = await loadCatalog();
+
+    expect(getModelCompatHints("my-compatible", "comp-model")).toEqual({
+      protocol: "chat",
+      supportsReasoning: false,
+      supportsTemperature: true,
+    });
+    // 追加のネットワーク取得は発生しない
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers an explicit model-level responses shape over a compatible npm", async () => {
+    const { getModelCompatHints } = await loadCatalog();
+
+    expect(getModelCompatHints("openai", "gpt-6-luna-shaped")).toEqual({
+      protocol: "responses",
+      supportsReasoning: true,
+      supportsTemperature: false,
+    });
+  });
+
+  it("leaves protocol undefined when the shape is absent", async () => {
+    const { getModelCompatHints } = await loadCatalog();
+
+    const hints = getModelCompatHints("openai", "gpt-6-luna-noshape");
+    expect(hints).toEqual({
+      supportsReasoning: true,
+      supportsTemperature: false,
+    });
+    expect(hints?.protocol).toBeUndefined();
+  });
+
+  it("does not read prototype keys from the catalog", async () => {
+    const { getModelCompatHints } = await loadCatalog();
+
+    expect(getModelCompatHints("constructor", "x")).toBeUndefined();
+    expect(getModelCompatHints("openai", "constructor")).toBeUndefined();
+    expect(getModelCompatHints("openai", "__proto__")).toBeUndefined();
+  });
+
+  it("returns undefined when the catalog has not been fetched", async () => {
+    const { getModelCompatHints } = await getModule();
+
+    expect(getModelCompatHints("openai", "gpt-6-luna")).toBeUndefined();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});

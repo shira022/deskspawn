@@ -41,14 +41,48 @@ interface ModelsDevModel {
   modalities?: { input: string[]; output: string[] };
   open_weights?: boolean;
   release_date?: string;
+  provider?: { npm?: string; shape?: string; api?: string };
 }
 
 interface ModelsDevProvider {
   name: string;
+  npm?: string;
+  api?: string;
   models: Record<string, ModelsDevModel>;
 }
 
 type ModelsDevCatalog = Record<string, ModelsDevProvider>;
+
+export interface ModelCompatHints {
+  protocol?: 'responses' | 'chat';
+  supportsReasoning?: boolean;
+  supportsTemperature?: boolean;
+}
+
+/**
+ * 既に取得済みのキャッシュだけを見る（ネットワーク取得はしない）。未取得なら undefined。
+ */
+export function getModelCompatHints(provider: string, modelId: string): ModelCompatHints | undefined {
+  if (!modelsDevCatalog) return undefined;
+
+  const key = PROVIDER_TO_MODELSDEV[provider] ?? provider;
+  if (!Object.hasOwn(modelsDevCatalog, key)) return undefined;
+  const providerData = modelsDevCatalog[key];
+  if (!providerData?.models || !Object.hasOwn(providerData.models, modelId)) return undefined;
+  const model = providerData.models[modelId];
+  if (!model) return undefined;
+
+  const hints: ModelCompatHints = {};
+  const shape = model.provider?.shape;
+  if (shape === 'responses') {
+    hints.protocol = 'responses';
+  } else if (shape === 'completions' || shape === 'chat-completions') {
+    hints.protocol = 'chat';
+  }
+  if (model.reasoning !== undefined) hints.supportsReasoning = model.reasoning;
+  if (model.temperature !== undefined) hints.supportsTemperature = model.temperature;
+  return hints;
+}
 
 /**
  * Map deskspawn provider IDs to models.dev keys
@@ -98,7 +132,8 @@ function convertModelsDevModel(raw: ModelsDevModel): ModelInfo {
 export function lookupModelCostById(modelId: string): ModelCost | undefined {
   if (!modelsDevCatalog) return undefined;
   for (const provider of Object.values(modelsDevCatalog)) {
-    const raw = provider.models?.[modelId];
+    if (!provider.models || !Object.hasOwn(provider.models, modelId)) continue;
+    const raw = provider.models[modelId];
     if (raw?.cost) {
       return {
         input: raw.cost.input,
@@ -135,6 +170,7 @@ async function fetchModelsDevCatalog(): Promise<ModelsDevCatalog> {
 
 async function fetchModelsFromModelsDev(provider: string): Promise<ModelInfo[]> {
   const catalog = await fetchModelsDevCatalog();
+  if (!Object.hasOwn(catalog, provider)) return [];
   const providerData = catalog[provider];
   if (!providerData?.models) return [];
 

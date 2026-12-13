@@ -16,6 +16,7 @@ import type { QaVerdict } from "../engine/orchestrator";
 import { loadApiKey } from "../lib/storage";
 import i18n from "../lib/i18n";
 import { calculateCost } from "../lib/cost";
+import { getModelCompatHints } from "../lib/models-fetcher";
 import { resolveModelCompat } from "../engine/model-capabilities";
 import type { ProviderConfig } from "../engine/types";
 
@@ -745,6 +746,7 @@ export function useChatStream(): UseChatStreamReturn {
         const compat = resolveModelCompat({
           provider: cfg.provider,
           model: cfg.model,
+          catalog: getModelCompatHints(cfg.provider, cfg.model),
           override: (cfg as ProviderConfig).modelCompat,
         });
         const model = getModel({
