@@ -42,6 +42,27 @@ describe("triageRequest", () => {
     expect(callArgs.maxOutputTokens).toBe(100);
   });
 
+  it("supportsTemperature=false の compat では temperature を渡さない", async () => {
+    vi.mocked(generateText).mockResolvedValue({
+      text: '{"level": 1, "reason": "Simple fix"}',
+    } as any);
+
+    await triageRequest(
+      [{ role: "user", content: "Fix the typo" }],
+      mockModel,
+      undefined,
+      {
+        protocol: "responses",
+        supportsTemperature: false,
+        source: "pattern",
+      },
+    );
+
+    const callArgs = vi.mocked(generateText).mock.calls[0][0];
+    expect(callArgs).not.toHaveProperty("temperature");
+    expect(callArgs.maxOutputTokens).toBe(100);
+  });
+
   it('returns level 1 for a simple single-file fix request', async () => {
     vi.mocked(generateText).mockResolvedValue({
       text: JSON.stringify({ level: 1, reason: "Simple fix" }),

@@ -5,6 +5,7 @@
 // Shared types
 export type {
   ProviderConfig,
+  ModelCompatOverride,
   ModelCost,
   ModelInfo,
   Phase,

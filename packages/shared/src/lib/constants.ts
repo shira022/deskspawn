@@ -3,6 +3,7 @@
  */
 
 import type { ProviderKind, ProviderCategory } from "../types";
+import { hasOwn } from "./has-own";
 
 /** localStorage に設定を保存するキー */
 export const SETTINGS_KEY = "deskspawn_settings";
@@ -86,7 +87,7 @@ export const providerGroups: ProviderGroup[] = providerCategoryOrder.map(
  * 壊れた値は false（呼び出し側で openai にフォールバックする。移行はしない）。
  */
 export function isProviderKind(value: string): value is ProviderKind {
-  return Object.prototype.hasOwnProperty.call(providerCategories, value);
+  return hasOwn(providerCategories, value);
 }
 
 /** API キーが不要なローカルプロバイダー以外は true（キー必須） */
