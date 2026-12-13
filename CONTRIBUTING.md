@@ -247,6 +247,29 @@ Examples:
 - Run `cargo fmt` before committing
 - Add tests for storage/workspace logic in the same file (as `#[cfg(test)]`)
 
+## Repository language
+
+Everything committed to this repository is **English**: documentation, ADRs, skills, learnings, code
+comments in files you touch, commit messages and pull-request text. This keeps the project reviewable
+for contributors who do not read Japanese.
+
+Product translations are the exception: `packages/shared/src/locales/{en,ja}/common.json` holds UI
+strings and stays translated. Git history is not rewritten — the rule applies to new content.
+
+`harness-check` fails a PR that adds Japanese to repository content.
+
+## Agent harness
+
+- `AGENTS.md` is the single instruction file. Every coding agent reads it; do not add `CLAUDE.md`,
+  `.claude/`, `.cursor/`, `.codex/` or `.github/copilot-instructions.md` (CI rejects them).
+- Skills live in `.agents/skills/<name>/SKILL.md` and follow the [agentskills.io](https://agentskills.io)
+  format. Allowed frontmatter keys: `name`, `description`, `license`, `compatibility`, `metadata`,
+  `allowed-tools`. `name` must equal the directory name; `description` is English and says what + when.
+- New or changed skills must be added to the skill index in `AGENTS.md` and pass
+  `node scripts/check-skills.mjs`.
+- Decisions go to `docs/adr/NNN-kebab-title.md` **and** `docs/adr/README.md` in the same PR.
+- Learnings go to `learnings/YYYY-MM-DD-<topic>.md` (see `learnings/README.md` for the format).
+
 ## Security Policy
 
 Please review [SECURITY.md](SECURITY.md) for our security policy and vulnerability reporting process.

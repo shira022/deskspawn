@@ -1,21 +1,21 @@
-# ADR-005: Web-Only転換（Tauri/Sidecar削除・Cloudflare Pages・IndexedDB化）
+# ADR-005: Web-only transition (remove Tauri and sidecar, Cloudflare Pages, IndexedDB)
 
 ## Status
 superseded
 
 ## Context
-v1.0.0時点で、デスクトップアプリの配布・メンテナンスコスト（署名・インストーラ・プラットフォーム差異）が開発速度のボトルネックとなった。ユーザーがブラウザから即座に試せる形態が優先され、Web版への転換が決定された。
+As of v1.0.0, the distribution and maintenance costs of the desktop app (signing, installers, platform differences) became a bottleneck for development speed. A form in which users can try it instantly from the browser was given priority, and the transition to a web version was decided.
 
 ## Decision
-デスクトップ（Tauri）・Sidecarを一時的に削除し、純Webアプリとして再構築する：
-- デプロイ先：Cloudflare Pages
-- データ永続化：IndexedDB（ブラウザ内蔵）
-- AI：ブラウザから直接プロバイダーAPIを呼ぶ方式
+Temporarily remove the desktop (Tauri) and sidecar, and rebuild as a pure web app:
+- Deployment target: Cloudflare Pages
+- Data persistence: IndexedDB (built into the browser)
+- AI: call the provider API directly from the browser
 
 ## Consequences
-- インストール不要で即試用可能になり、配布コストが激減
-- IndexedDBの永続化はブラウザ拡張機能等からアクセス可能で、セキュリティ面で課題（後のデスクトップ復活の伏線）
-- デスクトップ版の資産（Security Server等）は休眠状態で保持
+- It became possible to try it immediately with no installation, and distribution costs dropped sharply
+- IndexedDB persistence is accessible from browser extensions and similar, which is a security concern (foreshadowing the later desktop revival)
+- Desktop assets (such as the Security Server) are kept in a dormant state
 
 ## Superseded by
-ADR-006（デスクトップ版復活）
+ADR-006 (desktop version revival)
