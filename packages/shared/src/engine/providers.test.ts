@@ -278,6 +278,8 @@ describe("getModel", () => {
     expect(createAzure).toHaveBeenCalledWith({
       apiKey: "azure-key",
       baseURL: "https://my-resource.openai.azure.com",
+      // compat 判定に依存せず常に wire guard を付ける。
+      fetch: expect.any(Function),
     });
   });
 
@@ -889,7 +891,7 @@ describe("getModel — capability-aware routing", () => {
     expect(client.responses).not.toHaveBeenCalled();
   });
 
-  it("azure-foundry + gpt-6-luna だけ書き換え fetch を付ける", () => {
+  it("azure-foundry は compat 判定に関わらず常に wire guard fetch を付ける", () => {
     getModel({
       provider: "azure-foundry",
       model: "gpt-6-luna",
@@ -904,7 +906,8 @@ describe("getModel — capability-aware routing", () => {
       apiKey: "azure-key",
       customEndpoint: "https://my-resource.openai.azure.com",
     });
-    expect(lastAzureOptions().fetch).toBeUndefined();
+    // gpt-4o（allowlist 外）も無防備にしない。
+    expect(lastAzureOptions().fetch).toBeTypeOf("function");
   });
 
   it("PROVIDERS は Object.freeze で不変化されている", () => {
