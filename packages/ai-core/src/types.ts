@@ -2,6 +2,13 @@
  * @deskspawn/ai-core — Shared types for the AI engine
  */
 
+export interface ModelCompatOverride {
+  protocol?: 'responses' | 'chat';
+  /** 設定時のみ、アダプタが max_tokens をこのキーへ書き換える。'max_tokens' は書き換えない明示値。 */
+  rewriteMaxTokensTo?: 'max_completion_tokens' | 'max_tokens';
+  supportsTemperature?: boolean;
+}
+
 export interface ProviderConfig {
   provider: string;
   model: string;
@@ -10,6 +17,8 @@ export interface ProviderConfig {
   maxTokens?: number;
   customEndpoint?: string;
   region?: string;
+  /** 設定UI/永続化は後続PR。現状はプログラム経路（getModel の第2引数・テスト）からのみ供給される */
+  modelCompat?: ModelCompatOverride;
 }
 
 export interface ModelCost {

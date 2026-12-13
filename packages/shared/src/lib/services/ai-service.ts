@@ -9,8 +9,8 @@ import type {
   GenerateTextParams,
   StreamTextParams,
   ModelInfo,
-  ProviderConfig,
 } from "@deskspawn/ai-core";
+import { resolveModelCompat } from "../../engine/model-capabilities";
 import { getModelsForProvider } from "../../lib/models-fetcher";
 
 type ProvidersModule = typeof import("../../engine/providers");
@@ -29,12 +29,17 @@ function loadProviders(): Promise<ProvidersModule> {
 
 export class WebAiService implements AiService {
   async generateText(params: GenerateTextParams): Promise<string> {
-    const { messages, config, systemPrompt, maxSteps } = params;
+    const { messages, config: cfg, systemPrompt, maxSteps } = params;
     const [{ generateText, stepCountIs }, { getModel }] = await Promise.all([
       import("ai"),
       loadProviders(),
     ]);
-    const model = getModel(config as ProviderConfig);
+    const compat = resolveModelCompat({
+      provider: cfg.provider,
+      model: cfg.model,
+      override: cfg.modelCompat,
+    });
+    const model = getModel(cfg, compat);
 
     const result = await generateText({
       model,
@@ -49,14 +54,19 @@ export class WebAiService implements AiService {
   }
 
   async streamText(params: StreamTextParams): Promise<void> {
-    const { messages, config, systemPrompt, onChunk, onError, signal, tools, maxSteps } = params;
+    const { messages, config: cfg, systemPrompt, onChunk, onError, signal, tools, maxSteps } = params;
 
     try {
       const [{ streamText, stepCountIs }, { getModel }] = await Promise.all([
         import("ai"),
         loadProviders(),
       ]);
-      const model = getModel(config as ProviderConfig);
+      const compat = resolveModelCompat({
+        provider: cfg.provider,
+        model: cfg.model,
+        override: cfg.modelCompat,
+      });
+      const model = getModel(cfg, compat);
 
       const result = streamText({
         model,

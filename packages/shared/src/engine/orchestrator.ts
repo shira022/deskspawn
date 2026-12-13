@@ -11,6 +11,8 @@ import { generateText, type LanguageModel, type ToolSet } from "ai";
 import { StepManager } from "./step-limits";
 import { withRateLimitRetry } from "./retry";
 import { triageRequest } from "./triage";
+import { buildCallSettings } from "./call-settings";
+import type { ModelCompat } from "./model-capabilities";
 import { plannerPrompt } from "./system-prompts/planner";
 import { coderPrompt } from "./system-prompts/coder";
 import i18n from "../lib/i18n";
@@ -353,6 +355,7 @@ export async function runPhase(
   language?: string,
   isDesktop?: boolean,
   maxSteps?: number,
+  modelCompat?: ModelCompat,
 ): Promise<PhaseRunResult> {
   const systemPrompt = getSystemPrompt(phase, planContext, _simpleMode, language, isDesktop);
   const toolNames = getAllowedTools(phase);
@@ -386,8 +389,7 @@ export async function runPhase(
                 abortSignal: signal,
                 timeout: GENERATE_TIMEOUT_MS,
                 stopWhen: (opts) => stepManager.shouldStop(opts),
-                temperature: 0.2,
-                maxOutputTokens: 16384,
+                ...buildCallSettings(modelCompat, { temperature: 0.2, maxOutputTokens: 16384 }),
                 onStepFinish,
               }),
             signal,
@@ -530,6 +532,7 @@ export async function runWithTriage(
   isDesktop?: boolean,
   maxSteps?: number,
   manualTier?: PipelineTierLevel | null,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   // 全体タイムアウト（10分）を UI の abort signal と合成してトリアージ以降の全生成に適用する
   const triageSignal = withPipelineTimeout(signal);
@@ -542,7 +545,7 @@ export async function runWithTriage(
     level = manualTier;
     hooks?.onTriageResult?.({ level, reason: "" });
   } else {
-    const triageResult = await triageRequest(requestMessages, model, triageSignal);
+    const triageResult = await triageRequest(requestMessages, model, triageSignal, modelCompat);
     hooks?.onTriageResult?.(triageResult);
     level = normalizeTierLevel(triageResult.level);
   }
@@ -555,6 +558,7 @@ export async function runWithTriage(
     level,
     tier.fixRounds,
     tier.dummyDataRegen,
+    modelCompat,
   );
 }
 
@@ -707,6 +711,7 @@ export async function runPipelineForLevel(
   triageLevel?: number,
   maxFixRounds = 0,
   dummyDataRegen = false,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   // Use the provided phase order or fall back to default
   const phases = initialPhases ?? ["planner", "coder", "verifier", "visual_qa"];
@@ -775,6 +780,7 @@ export async function runPipelineForLevel(
       language,
       isDesktop,
       maxSteps,
+      modelCompat,
     );
 
     hooks?.onPhaseEnd?.(phase, result);
@@ -893,6 +899,7 @@ export async function runPipelineForLevel(
       language,
       isDesktop,
       maxSteps,
+      modelCompat,
     );
     hooks?.onPhaseEnd?.(phase, refreshResult);
 
@@ -952,6 +959,7 @@ export function runPipeline(
   isDesktop?: boolean,
   maxSteps?: number,
   triageLevel?: number,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   return runPipelineForLevel(
     model, requestMessages, buildTools, signal, hooks, _simpleMode, language, isDesktop, maxSteps,
@@ -959,5 +967,6 @@ export function runPipeline(
     triageLevel,
     PIPELINE_TIERS[5].fixRounds,
     PIPELINE_TIERS[5].dummyDataRegen,
+    modelCompat,
   );
 }

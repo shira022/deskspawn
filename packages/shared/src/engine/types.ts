@@ -2,15 +2,7 @@
  * @deskspawn/browser-engine — Shared types for the AI engine
  */
 
-export interface ProviderConfig {
-  provider: string;
-  model: string;
-  apiKey?: string;
-  temperature?: number;
-  maxTokens?: number;
-  customEndpoint?: string;
-  region?: string;
-}
+export type { ProviderConfig } from '@deskspawn/ai-core';
 
 export interface ModelCost {
   input: number;
