@@ -33,7 +33,7 @@ Lifecycle: `proposed` → `accepted` (human) → `superseded`. One decision per 
 | [018](./018-keychain-only-api-keys.md) | API keys live only in the OS keychain (no plaintext storage) | accepted | Any credential read/write path |
 | [019](./019-updater-disabled-until-signing.md) | Keep the Tauri updater disabled until signing keys are available | accepted | Release pipeline, updater work |
 | [020](./020-bundled-bun-runtime-setup.md) | Bundled bun implementation and first-run environment check (implements ADR-011) | accepted | First-run experience, environment checks |
-| [021](./021-agent-harness-agentskills.md) | Single-source agent harness (AGENTS.md, spec-strict skills, four-layer memory) | proposed | Changing `AGENTS.md`, skills, learnings or the harness CI gate |
+| [021](./021-agent-harness-agentskills.md) | Single-source agent harness (AGENTS.md, spec-strict skills, four-layer memory) | accepted | Changing `AGENTS.md`, skills, learnings or the harness CI gate |
 
 ## Adding a decision
 
