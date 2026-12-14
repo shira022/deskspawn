@@ -58,9 +58,13 @@ bound the cost (`verifier` 15, `visual_qa` 5).
    or failed. It reports "generated — runtime behaviour not verified" instead, and ambiguous
    "1 tool error" lines are replaced with the failing check name. This ships first, as its own PR,
    because it is independent of the tool and has no behavioural risk.
-6. **Out of scope for this ADR**, tracked as separate issues: unifying the generated app's data
-   layer on a shared hook (removes a class of state bugs but provides no detection), and a nightly
-   regression eval over a fixed fixture prompt (real provider cost per run).
+6. **Out of scope for this ADR.** The unified data-layer hook for generated apps (removes a class
+   of state bugs but provides no detection) is tracked as a separate issue in this repository. The
+   nightly regression eval — generating an app from a fixed fixture prompt and recording the
+   `run_flow_test` pass rate — is **operator-side work, not a repository issue**: ADR-015 forbids
+   real provider APIs in CI, and the run costs real provider credit, so it executes as a scheduled
+   job on the operator's own machine against the installed app. Nothing in this repository should
+   schedule it, and CI must not gain a real-API job for it.
 
 ## Consequences
 
