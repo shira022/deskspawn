@@ -1024,8 +1024,8 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
   const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
   if (!iframe) return unavailable;
 
-  let win: FlowWindow | null = null;
-  let doc: Document | null = null;
+  let win: FlowWindow | null;
+  let doc: Document | null;
   try {
     win = iframe.contentWindow as FlowWindow | null;
     doc = iframe.contentDocument ?? win?.document ?? null;

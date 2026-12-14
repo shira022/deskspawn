@@ -6,6 +6,7 @@ const mockToolExecutors = {
   getAppId: vi.fn(),
   restoreCheckpoint: vi.fn(),
   deleteCheckpointsAfter: vi.fn(),
+  run_flow_test: vi.fn(async () => ({ ran: true, passed: true, results: [], failures: [], notes: [] })),
 };
 
 vi.mock("../engine/tool-executors", () => mockToolExecutors);

@@ -1033,7 +1033,7 @@ export async function runPipelineForLevel(
       if (!lastFlow.passed) flowFailures = lastFlow.failures;
     }
   } else {
-    let hookResult: { ran: boolean; passed: boolean; failures: string[] } | null = null;
+    let hookResult: { ran: boolean; passed: boolean; failures: string[] } | null;
     try {
       hookResult = (await hooks?.onFlowCheck?.(extractAcceptance(plannerPlan))) ?? null;
     } catch {

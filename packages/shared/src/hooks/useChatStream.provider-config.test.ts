@@ -57,6 +57,7 @@ vi.mock("../engine/tool-executors", () => ({
   applyArtifact: vi.fn(),
   getErrors: vi.fn(),
   takeScreenshot: vi.fn(),
+  run_flow_test: vi.fn(async () => ({ ran: true, passed: true, results: [], failures: [], notes: [] })),
   createCheckpoint: vi.fn(),
 }));
 
