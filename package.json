@@ -1,7 +1,7 @@
 {
   "name": "deskspawn-monorepo",
   "version": "0.6.4",
-  "description": "AI-powered app development platform — desktop-first, with a browser demo",
+  "description": "AI-powered app builder for Windows with a static marketing site",
   "private": true,
   "scripts": {
     "dev": "pnpm --filter web dev",

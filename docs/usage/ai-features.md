@@ -61,10 +61,8 @@ To add a cloud provider:
 > selected language — the screenshots and step names in this document use the
 > English labels.
 
-> Your API key is stored in the **OS keychain** (desktop) or in browser
-> storage — IndexedDB — (web demo, evaluation only), and is never sent
-> anywhere except to the provider you configured (via the local sidecar
-> proxy on desktop).
+> Your API key is stored in the **OS keychain**, and is never sent anywhere
+> except to the provider you configured (via the local sidecar proxy).
 
 ### Local Provider (Ollama)
 

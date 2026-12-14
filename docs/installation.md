@@ -1,7 +1,8 @@
 # Installation
 
-DeskSpawn is a **desktop application** (Windows-first) with a browser-based demo
-for evaluation. For real work, install or build the desktop app.
+DeskSpawn is a **desktop application** (Windows-first). Install or build the
+desktop app; the official site at <https://deskspawn.pages.dev> is a static
+marketing page.
 
 ---
 
@@ -11,7 +12,6 @@ for evaluation. For real work, install or build the desktop app.
 |------|----------|--------------|
 | **1. Installer** | Most users (Microsoft Store, or a GitHub Releases installer) | None |
 | **2. Bootstrap script** | Building from source, macOS, or unsupported setups | Git + ~2 GB free disk for the toolchain |
-| **3. Web demo** | A quick look | A Chromium-based browser |
 
 ---
 
@@ -54,11 +54,11 @@ that build (see ADR-017).
 
 ### Updates
 
-For GitHub Releases builds, at startup the app checks the configured update endpoint
-(`https://shira022.github.io/deskspawn/updates.json`) in the background and logs
-the result — it does not show a dialog. If the endpoint is not published yet (or
-is unreachable), the check fails and the app only logs a warning; it never blocks
-startup. You can always download the newest installer manually from
+For GitHub Releases builds the updater is disabled until signing keys exist
+(ADR-019), so no update request is made by default. When it is enabled, the app
+checks the configured update endpoint in the background and logs the result — it
+does not show a dialog. If the endpoint is unreachable the check fails and the
+app only logs a warning; it never blocks startup. You can always download the newest installer manually from
 [GitHub Releases](https://github.com/shira022/deskspawn/releases).
 
 > 💡 **Installed from the Microsoft Store?** Updates are delivered by the Store —
@@ -146,26 +146,6 @@ separately:
 
 ---
 
-## 3. Web Version (evaluation only)
-
-The web version lets you try DeskSpawn in your browser without installing
-anything.
-
-### Browser Requirements
-
-| Browser | Status |
-|---------|--------|
-| **Chrome 105+** | ✅ Fully supported (recommended) |
-| **Edge 105+** | ✅ Fully supported |
-| **Opera 91+** | ✅ Fully supported |
-| **Firefox / Safari** | ⚠️ Limited — the preview (WebContainer) requires Chromium |
-
-> ⚠️ **The web version is for evaluation only.** API keys and app data are
-> stored in the browser (IndexedDB), which is less secure than the desktop
-> app (OS keychain + local storage). For serious work, use the desktop app.
-
----
-
 ## Developer setup (manual)
 
 If you prefer to drive the build yourself instead of using the bootstrap script,
@@ -180,7 +160,7 @@ pnpm install
 # Desktop app: the sidecar binary (externalBin) must exist before the Rust build
 cd apps/desktop && bun scripts/build-sidecar.mjs && cd ../..
 
-# Web app (dev server on http://localhost:5173)
+# Marketing site (dev server on http://localhost:5173)
 pnpm dev
 
 # Desktop app (Tauri dev mode)
