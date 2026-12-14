@@ -43,9 +43,12 @@ bound the cost (`verifier` 15, `visual_qa` 5).
 3. **Acceptance criteria come from the plan.** `planner` emits structured `acceptance` criteria
    (`steps` + `assertions`, same schema as the tool) inside its existing JSON plan, and they are
    passed to the gate through the plan context. Free-text criteria are rejected: a criterion like
-   "easy to use" cannot be asserted. When no planner runs (L1–L2), the gate falls back to a
-   heuristic — clear-and-type into the first text/number input, press the primary button, and
-   assert that the row count or total changed.
+   "easy to use" cannot be asserted. **No criteria means no gate**: when the tier has no planner
+   (L1–L2) or the plan carries no acceptance block, the gate reports `not-run` and the summary says
+   the behaviour was not verified. A blind heuristic — press "whatever looks primary" — is
+   rejected because generated apps can bind destructive actions (delete, clear, reset) to ordinary
+   buttons; an automated click there destroys user data and turns a missing check into a real
+   incident.
 4. **Deterministic execution, non-destructive failure handling.** Input values are set through the
    native value setter followed by an `input` event so React's controlled components update; after
    each action the runner waits for two animation frames plus a settle timeout before asserting;
