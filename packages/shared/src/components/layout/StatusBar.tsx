@@ -4,6 +4,8 @@ import { useAppStore } from "../../store/useAppStore";
 import { Badge } from "../ui/badge";
 import { isDesktopEnv } from "../../lib/platform";
 import { getSidecarPort } from "../../lib/sidecar";
+import { openExternal, REPO_URL, SITE_URL } from "../../lib/external-links";
+import { GithubIcon } from "../common/BrandIcons";
 import {
   Loader2,
   Bot,
@@ -11,6 +13,7 @@ import {
   AlertCircle,
   Wifi,
   Monitor,
+  Globe,
 } from "lucide-react";
 
 export function StatusBar() {
@@ -117,9 +120,27 @@ export function StatusBar() {
         )}
       </div>
 
-      {/* Right side — Costs */}
+      {/* Right side — Costs + external links */}
       <div className="flex items-center gap-2">
         <CostDisplay />
+        <button
+          type="button"
+          onClick={() => void openExternal(SITE_URL)}
+          title={t("statusBar.openSite")}
+          aria-label={t("statusBar.openSite")}
+          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+        >
+          <Globe className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void openExternal(REPO_URL)}
+          title={t("statusBar.openRepo")}
+          aria-label={t("statusBar.openRepo")}
+          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+        >
+          <GithubIcon className="h-3.5 w-3.5" />
+        </button>
       </div>
     </footer>
   );

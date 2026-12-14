@@ -30,7 +30,11 @@
     "simpleMode": "シンプルモード",
     "simpleModeDescription": "AIの応答を簡潔にし、追加した機能や修正した内容だけを平易な言葉で伝えます",
     "language": "言語",
-    "provider": "プロバイダー"
+    "provider": "プロバイダー",
+    "about": "このアプリについて",
+    "version": "バージョン",
+    "officialSite": "公式サイト",
+    "githubRepo": "GitHubリポジトリ"
   },
   "languages": {
     "ja": "日本語",
@@ -462,6 +466,8 @@
     "complete": "完了",
     "error": "エラー",
     "sidecarConnected": "Sidecar ✓",
-    "sidecarOffline": "Sidecar オフライン"
+    "sidecarOffline": "Sidecar オフライン",
+    "openSite": "公式サイトを開く",
+    "openRepo": "GitHubリポジトリを開く"
   }
 }

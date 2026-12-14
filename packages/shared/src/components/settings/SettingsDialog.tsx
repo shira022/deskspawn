@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../ui/dialog";
 import { Separator } from "../ui/separator";
-import { Sun, Moon, Monitor, Globe, List, ChevronRight } from "lucide-react";
+import { Sun, Moon, Monitor, Globe, List, ChevronRight, Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { languages, type LanguageCode } from "../../lib/languages";
+import { openExternal, REPO_URL, SITE_URL } from "../../lib/external-links";
+import { getAppVersion } from "../../lib/app-version";
+import { GithubIcon } from "../common/BrandIcons";
 import type { ThemeMode } from "../../types";
 import { LanguageSelectScreen } from "../onboarding/LanguageSelectScreen";
 
@@ -18,6 +21,17 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const { t } = useTranslation();
   const [showLanguageSelect, setShowLanguageSelect] = useState(false);
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getAppVersion().then((resolved) => {
+      if (!cancelled) setVersion(resolved);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const themeOptions: { value: ThemeMode; label: string; icon: React.ReactNode }[] = [
     { value: "light", label: t('settings.themeLight'), icon: <Sun className="h-3.5 w-3.5" /> },
@@ -116,6 +130,43 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
               <span>
                 <span className={`fi fi-${currentLang?.countryCode || ""} text-base align-middle`}></span>
                 <span className="ml-1.5">{currentLangLabel}</span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+            </button>
+          </div>
+
+          <Separator />
+
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground mb-2">
+              <Info className="h-3.5 w-3.5" />
+              {t("settings.about")}
+            </label>
+            <div className="flex items-center justify-between px-3 py-2 text-xs mb-1">
+              <span className="text-muted-foreground">{t("settings.version")}</span>
+              <span className="tabular-nums">{version ?? "—"}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void openExternal(SITE_URL)}
+              aria-label={t("settings.officialSite")}
+              className="w-full flex items-center justify-between rounded-lg border border-border/50 px-3 py-2 text-xs hover:bg-muted transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <Globe className="h-3.5 w-3.5" />
+                {t("settings.officialSite")}
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void openExternal(REPO_URL)}
+              aria-label={t("settings.githubRepo")}
+              className="w-full flex items-center justify-between rounded-lg border border-border/50 px-3 py-2 text-xs hover:bg-muted transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <GithubIcon className="h-3.5 w-3.5" />
+                {t("settings.githubRepo")}
               </span>
               <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
             </button>
