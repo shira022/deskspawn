@@ -109,7 +109,7 @@ interface Hooks {
   onStepProgress?: (phase: string, progress: { step: number; maxSteps: number }) => void;
   onRateLimit?: (phase: string, retryCount: number, maxRetries: number, waitMs: number) => void;
   onContinuation?: (phase: string, round: number, maxRounds: number) => void;
-  onFlowCheck?: (criteria: unknown) => Promise<unknown>;
+  onFlowCheck?: (criteria: unknown) => Promise<{ ran: boolean; passed: boolean; failures: string[] } | null>;
 }
 
 async function pipelineSuccess(
