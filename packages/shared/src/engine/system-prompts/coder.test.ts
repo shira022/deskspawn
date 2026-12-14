@@ -114,6 +114,12 @@ describe("coderPrompt", () => {
     expect(result).toContain("Loop until DONE");
   });
 
+  it("instructs the coder to render acceptance data-testid attributes", () => {
+    const result = coderPrompt();
+    expect(result).toContain("data-testid");
+    expect(result).toContain("same state that the form updates");
+  });
+
   it("simple mode example shows correct patterns", () => {
     const result = coderPrompt(undefined, true);
     expect(result).toContain("plain, easy-to-understand language");

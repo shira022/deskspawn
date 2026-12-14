@@ -106,6 +106,12 @@ src/
     - If it reports a missing package, add it to package.json's "dependencies" field and the dev server will auto-install it.
     - If it reports a Vite error, check the file and imports mentioned in the error message.
 
+## Acceptance Criteria (runtime flow test)
+When the plan contains acceptance criteria, implement them exactly:
+- Render the data-testid attributes that the assertions rely on, with the exact values from the plan.
+- Derive lists, totals, summaries and charts from the same state that the form updates — never keep a parallel copy that can drift out of sync.
+- A form submit or button click must visibly update that state so an assertion can observe the result.
+
 ## Rules
 - NEVER ask the user which approach to use. Silently try alternatives.
 - If apply_artifact fails, retry with smaller chunks.

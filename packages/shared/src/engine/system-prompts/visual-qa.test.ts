@@ -59,6 +59,18 @@ describe("visualQAPrompt", () => {
     expect(result).toContain("take_screenshot");
   });
 
+  it("contains run_flow_test tool and a PASS gate", () => {
+    const result = visualQAPrompt();
+    expect(result).toContain("run_flow_test");
+    expect(result).toContain("A PASS requires the flow test to have actually run");
+    expect(result).toContain("failed assertion labels");
+  });
+
+  it("includes acceptance criteria from the plan when provided", () => {
+    const result = visualQAPrompt(false, undefined, "Acceptance criteria: count rows");
+    expect(result).toContain("Acceptance criteria: count rows");
+  });
+
   it("mentions error detection items", () => {
     const result = visualQAPrompt();
     expect(result).toContain("Console errors");

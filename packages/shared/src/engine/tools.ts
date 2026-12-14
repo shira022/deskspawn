@@ -131,10 +131,39 @@ export const takeScreenshotTool = tool({
   }),
 });
 
+const FlowStepSchema = z.object({
+  action: z.enum(['click', 'type']),
+  target: z.string().describe('CSS selector, or "text=<visible text>" for a button/link by label'),
+  value: z.string().optional().describe('Text to type; action="type" only'),
+});
+
+const FlowAssertionSchema = z.object({
+  label: z.string().describe('Short human-readable name, used in reports'),
+  kind: z.enum(['count', 'text-contains', 'sum', 'not-blank']),
+  selector: z.string().optional().describe('CSS selector the assertion reads'),
+  expected: z.union([z.string(), z.number()]).optional(),
+});
+
+const FlowTestInputSchema = z.object({
+  steps: z.array(FlowStepSchema).min(1).max(10),
+  assertions: z.array(FlowAssertionSchema).min(1).max(10),
+});
+
+export type FlowStep = z.infer<typeof FlowStepSchema>;
+export type FlowAssertion = z.infer<typeof FlowAssertionSchema>;
+export type FlowTestInput = z.infer<typeof FlowTestInputSchema>;
+
+export const runFlowTestTool = tool({
+  description:
+    'Exercise the running app by clicking/typing and asserting visible results (counts, text, totals). One call returns every assertion result. Use it to verify that an action actually changed what the user sees.',
+  inputSchema: FlowTestInputSchema,
+});
+
 export const tools = {
   read_file: readFileTool,
   list_files: listFilesTool,
   apply_artifact: applyArtifactTool,
   get_errors: getErrorsTool,
   take_screenshot: takeScreenshotTool,
+  run_flow_test: runFlowTestTool,
 } as const;

@@ -746,7 +746,7 @@ export function useChatStream(): UseChatStreamReturn {
       }
 
       const { getModel, runWithTriage, tools, toolExecutors, mcpClient } = engine;
-      const { readFile, listFiles, applyArtifact, getErrors, takeScreenshot, createCheckpoint } = toolExecutors;
+      const { readFile, listFiles, applyArtifact, getErrors, takeScreenshot, run_flow_test, createCheckpoint } = toolExecutors;
 
       // Set up abort controller
       const abortController = new AbortController();
@@ -887,6 +887,30 @@ export function useChatStream(): UseChatStreamReturn {
             } catch (e: any) {
               updateEntry(entryIdx, "error", `❌ ${e.message || e}`);
               return JSON.stringify({ success: false, error: e.message });
+            }
+          },
+        },
+        run_flow_test: {
+          ...tools.run_flow_test,
+          execute: async (input: any) => {
+            const entryIdx = addRunningEntry("run_flow_test", { steps: input?.steps, assertions: input?.assertions });
+            try {
+              const result = await run_flow_test(input);
+              const summary = !result.ran
+                ? "Flow test not run"
+                : result.passed
+                  ? "Flow test passed"
+                  : `Flow test failed: ${result.failures.join(", ")}`;
+              updateEntry(entryIdx, result.ran && result.passed ? "success" : "error", summary, {
+                ran: result.ran,
+                passed: result.passed,
+                failures: result.failures,
+                notes: result.notes,
+              });
+              return result;
+            } catch (e: any) {
+              updateEntry(entryIdx, "error", `❌ ${e.message || e}`);
+              return { ran: false, passed: false, results: [], failures: [], notes: [e.message || String(e)] };
             }
           },
         },
@@ -1046,6 +1070,11 @@ export function useChatStream(): UseChatStreamReturn {
                 source: manual ? "manual" : "auto",
                 reason: result.reason,
               });
+            },
+            onFlowCheck: async (criteria) => {
+              if (!criteria) return null;
+              const result = await run_flow_test(criteria);
+              return { ran: result.ran, passed: result.passed, failures: result.failures };
             },
           },
           isDesktopEnv(),
