@@ -1,4 +1,4 @@
-# ADR-023: Generated desktop apps use per-entity tables and append-only migrations
+# ADR-024: Generated desktop apps use per-entity tables and append-only migrations
 
 ## Status
 
