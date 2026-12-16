@@ -1,7 +1,13 @@
-# review — Multi-Perspective Code Review
+---
+name: review
+description: Performs a multi-perspective code review (security, architecture, performance, correctness, UX) in a session that did not write the code, and produces an actionable report. Use when verification passes and the change needs an independent review.
+license: MIT
+metadata:
+  version: "2.0.0"
+  category: quality
+---
 
-> **Context Note**: These skills govern DeskSpawn (the tool) development — a Tauri v2 + React + TypeScript app. They **do not** apply to the generated web apps (which are pure Vite + React + TypeScript, no Rust/Tauri). Code generation for user apps is handled by the sidecar AI system prompt, not these skills.
->
+# review — Multi-Perspective Code Review
 
 ## Purpose
 
@@ -155,7 +161,7 @@ Write to `.agents/artifacts/review-report-<slug>.json`:
 
 ## Review-Only Mode
 
-When asked to run an **autonomous review loop** (e.g. "review only", "レビュー結果のみ"), operate in review-only mode:
+When asked to run an **autonomous review loop** (e.g. "review only", findings-only mode), operate in review-only mode:
 
 - Produce the review report ONLY. Do NOT modify, fix, or refactor code.
 - Do NOT commit, push, or merge — not even autonomously-passing PRs.

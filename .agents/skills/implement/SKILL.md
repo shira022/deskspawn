@@ -1,7 +1,13 @@
-# implement — Parallel Team Implementation
+---
+name: implement
+description: Executes an approved plan in parallel teams on type-prefixed branches and opens pull requests into develop. Use when a plan artifact exists and is approved.
+license: MIT
+metadata:
+  version: "2.0.0"
+  category: delivery
+---
 
-> **Context Note**: These skills govern DeskSpawn (the tool) development — a Tauri v2 + React + TypeScript app. They **do not** apply to the generated web apps (which are pure Vite + React + TypeScript, no Rust/Tauri). Code generation for user apps is handled by the sidecar AI system prompt, not these skills.
->
+# implement — Parallel Team Implementation
 
 ## Purpose
 
@@ -125,7 +131,7 @@ When adding or modifying UI text, follow these patterns:
 
 3. **Translation files** — add keys to ALL language files in `src/locales/`:
    - `src/locales/en/common.json` — English
-   - `src/locales/ja/common.json` — 日本語
+   - `src/locales/ja/common.json` — Japanese
    - (plus any additional languages)
 
 4. **Key naming** — use hierarchical namespaces matching the feature/component name:

@@ -1,28 +1,28 @@
-# ADR-010: 生成アプリのフルスタック化（Hono + bun:sqlite）
+# ADR-010: Generated apps become full-stack (Hono plus bun:sqlite)
 
 ## Status
 accepted
 
 ## Context
-v0.2.0以前の生成アプリは純粋なSPA（Vite + React + Tailwind、永続化はIndexedDB）だった。デスクトップ版は実ファイル環境（ADR-008）であるため、**サーバーサイドを持つフルスタックアプリ**を生成できる余地が生まれた。バックエンドの技術選定では、AI生成の学習データ量（Expressが最多）と、軽量性・型安全性・テスト容易性のトレードオフを検討した。
+Generated apps before v0.2.0 were pure SPAs (Vite + React + Tailwind, persistence in IndexedDB). Because the desktop version is a real-file environment (ADR-008), room emerged to generate **full-stack apps that have a server side**. For the backend technology choice, we considered the trade-off between the volume of AI-generated training data (Express is the most common) and lightness, type safety and testability.
 
 ## Decision
-デスクトップ版の生成アプリを**フルスタック化**する（Web版はSPAを維持）。
+Make the desktop version's generated apps **full-stack** (the web version keeps the SPA).
 
-| 層 | 技術 | 理由 |
+| Layer | Technology | Rationale |
 |---|---|---|
-| フロント | Vite + React 18 + Tailwind v4 | 既存踏襲 |
-| API | **Hono** | 超軽量・TypeScriptネイティブ・Web標準・`app.request()`でサーバー起動なしにテスト可能 |
-| DB | **bun:sqlite**（素のSQL + 薄いヘルパー層） | bun同梱で追加依存ゼロ。将来Drizzle移行時はヘルパー層のみ変更 |
-| ランタイム | bun | Windowsホスト最小化（Nodeインストール不要） |
+| Front end | Vite + React 18 + Tailwind v4 | Carried over from the existing setup |
+| API | **Hono** | Ultra-lightweight, TypeScript-native, web standards, testable via `app.request()` without starting a server |
+| DB | **bun:sqlite** (plain SQL plus a thin helper layer) | Bundled with bun, so zero additional dependencies. When migrating to Drizzle in the future, only the helper layer changes |
+| Runtime | bun | Minimizes the Windows host (no Node.js installation required) |
 
-- DBパスは `DATABASE_URL` で抽象化（デフォルト `./data/app.db`、将来のクラウドDB/認証環境に接続可能な余地を残す。実装はしない）
-- APIサーバーはsidecarが子プロセス管理（デフォルト4174、+10まで自動フォールバック、vite proxyを実ポートに自動パッチ）
-- bunは`export default { port, fetch }`で自動起動（明示的なBun.serve呼び出しは二重バインドでEADDRINUSEになるため禁止）
-- テストランナーは`bun test`（vitestはbun上でvite-nodeのURL解決に問題があったため不採用。bun testはvitest互換API）
+- The DB path is abstracted by `DATABASE_URL` (default `./data/app.db`, leaving room to connect to a future cloud DB/auth environment. Not implemented)
+- The API server is managed as a child process by the sidecar (default 4174, automatic fallback up to +10, the vite proxy is automatically patched to the actual port)
+- bun starts automatically with `export default { port, fetch }` (an explicit Bun.serve call is prohibited because it double-binds and causes EADDRINUSE)
+- The test runner is `bun test` (vitest was not adopted because it had problems resolving vite-node URLs on bun; bun test has a vitest-compatible API)
 
 ## Consequences
-- 生成アプリがAPI + DBを持つ本格的なフルスタックになる（デスクトップ版のみ）
-- Honoの`app.request()`でテスト駆動の品質ループ（ADR-012）が容易に
-- bun 1つでinstall・dev server・SQLite・テストが完結し、ユーザー環境が最小
-- テンプレートがWeb/Desktopで分岐（`getTemplateFiles(language, isDesktop)`）
+- Generated apps become genuine full-stack apps with an API + DB (desktop version only)
+- Hono's `app.request()` makes the test-driven quality loop (ADR-012) easy
+- bun alone covers install, dev server, SQLite and tests, keeping the user environment minimal
+- Templates branch between web and desktop (`getTemplateFiles(language, isDesktop)`)

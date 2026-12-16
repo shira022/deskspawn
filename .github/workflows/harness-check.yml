@@ -1,0 +1,25 @@
+name: Harness Check
+
+# NOTE: deliberately no `paths-ignore`. This workflow backs a required status check, and a skipped
+# required check never reports — the PR then stays "expected" forever and cannot merge (hit for real
+# in PR #141, see ci.yml).
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  harness-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate agent harness
+        run: node scripts/check-skills.mjs
