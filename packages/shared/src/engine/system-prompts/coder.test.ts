@@ -122,18 +122,86 @@ describe("coderPrompt", () => {
   });
 
   describe("desktop full-stack mode (ADR-010)", () => {
+    function desktopPrompt(): string {
+      return coderPrompt(undefined, false, undefined, true);
+    }
+
     it("adds Desktop Full-Stack Mode section when isDesktop=true", () => {
-      const result = coderPrompt(undefined, false, undefined, true);
+      const result = desktopPrompt();
       expect(result).toContain("Desktop Full-Stack Mode (ON");
       expect(result).toContain("src/server.ts");
       expect(result).toContain("bun:sqlite");
     });
 
     it("enforces the quality loop (bun test)", () => {
-      const result = coderPrompt(undefined, false, undefined, true);
+      const result = desktopPrompt();
       expect(result).toContain("Quality loop is MANDATORY");
       expect(result).toContain("bun test");
       expect(result).toContain("app.request()");
+    });
+
+    it("requires a real SQLite table per entity with keys, relations and indexes", () => {
+      const result = desktopPrompt();
+      expect(result).toContain("each domain entity as its own SQLite table");
+      expect(result).toContain("id TEXT PRIMARY KEY");
+      expect(result).toContain("INTEGER PRIMARY KEY");
+      expect(result).toContain("NOT NULL");
+      expect(result).toContain("REFERENCES <table>(id)");
+      expect(result).toContain("PRAGMA foreign_keys = ON");
+      expect(result).toContain("index on every foreign key");
+      expect(result).toContain("WHERE or ORDER BY");
+      expect(result).toContain("ER diagram");
+    });
+
+    it("requires append-only migrations that never drop user data", () => {
+      const result = desktopPrompt();
+      expect(result).toContain("MIGRATIONS");
+      expect(result).toContain("append a new");
+      expect(result).toContain("Never edit an already-applied migration");
+      expect(result).toContain("never drop user data");
+    });
+
+    it("keeps SQL in db.ts and the frontend away from raw SQL", () => {
+      const result = desktopPrompt();
+      expect(result).toContain("all SQL in `src/lib/db.ts`");
+      expect(result).toContain("bound parameters");
+      expect(result).toContain("never talks to SQLite directly");
+      expect(result).toContain("never sends raw SQL");
+    });
+
+    it("requires one REST resource per entity with validation and 400/404", () => {
+      const result = desktopPrompt();
+      expect(result).toContain("/api/<plural>");
+      expect(result).toContain("GET /:id");
+      expect(result).toContain("PATCH /:id");
+      expect(result).toContain("DELETE /:id");
+      expect(result).toContain("Validate request bodies");
+      expect(result).toContain("`400`");
+      expect(result).toContain("`404`");
+      expect(result).toContain("{ error }");
+    });
+
+    it("distinguishes the fixed api helper from editable app code and test setup", () => {
+      const result = desktopPrompt();
+      expect(result).toContain("src/lib/api.ts");
+      expect(result).toContain("fixed helper — do not modify it");
+      expect(result).toContain("src/lib/app-data.ts");
+      expect(result).toContain("app code");
+      expect(result).toContain("DATABASE_URL=:memory:");
+      expect(result).toContain("src/*.test.ts");
+    });
+
+    it("no longer describes the generic collection API or IndexedDB persistence", () => {
+      const result = desktopPrompt();
+      expect(result).not.toContain("/api/data/:collection");
+      expect(result).not.toContain("IndexedDB");
+      expect(result).not.toContain("DO NOT MODIFY storage.ts");
+    });
+
+    it("keeps web IndexedDB wording in the non-desktop prompt", () => {
+      const result = coderPrompt();
+      expect(result).toContain("IndexedDB");
+      expect(result).toContain("DO NOT MODIFY storage.ts");
     });
 
     it("omits the desktop section when isDesktop=false/undefined", () => {
