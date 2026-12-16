@@ -28,6 +28,10 @@ function cardHeight(table: DbTable): number {
   return HEADER_H + Math.max(table.columns.length, 1) * ROW_H + FOOTER_H;
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
 export function DbErDiagram({ tables, onSelectTable }: DbErDiagramProps) {
   const { t } = useTranslation();
 
@@ -73,14 +77,38 @@ export function DbErDiagram({ tables, onSelectTable }: DbErDiagramProps) {
       const from = positions.get(table.name);
       const to = positions.get(fk.to_table);
       if (!from || !to) return null;
-      const x1 = from.x + CARD_W;
+
+      let x1: number;
+      let x2: number;
+      let c1: number;
+      let c2: number;
+
+      if (to.x > from.x) {
+        x1 = from.x + CARD_W;
+        x2 = to.x;
+        const bend = Math.max(CURVE, (x2 - x1) / 2);
+        c1 = x1 + bend;
+        c2 = x2 - bend;
+      } else if (to.x < from.x) {
+        x1 = from.x;
+        x2 = to.x + CARD_W;
+        const bend = Math.max(CURVE, (x1 - x2) / 2);
+        c1 = x1 - bend;
+        c2 = x2 + bend;
+      } else {
+        x1 = from.x + CARD_W;
+        x2 = to.x + CARD_W;
+        c1 = x1 + CURVE;
+        c2 = x2 + CURVE;
+      }
+
       const y1 = from.y + from.h / 2;
-      const x2 = to.x;
       const y2 = to.y + to.h / 2;
-      const bend = Math.max(CURVE, Math.abs(x2 - x1) / 2);
+      const minX = PAD;
+      const maxX = width - PAD;
       return {
         key: `${table.name}.${fk.from_column}->${fk.to_table}.${fk.to_column}`,
-        d: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`,
+        d: `M ${x1} ${y1} C ${clamp(c1, minX, maxX)} ${y1}, ${clamp(c2, minX, maxX)} ${y2}, ${x2} ${y2}`,
       };
     }),
   ).filter((edge): edge is { key: string; d: string } => edge !== null);

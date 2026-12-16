@@ -36,6 +36,15 @@ function table(
   };
 }
 
+function xCoordinates(d: string): number[] {
+  const numbers = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+  return numbers.filter((_, index) => index % 2 === 0);
+}
+
+function viewBoxWidth(svg: HTMLElement): number {
+  return Number(svg.getAttribute("viewBox")!.split(" ")[2]);
+}
+
 describe("DbErDiagram", () => {
   it("renders an empty state with zero tables", () => {
     render(<DbErDiagram tables={[]} onSelectTable={vi.fn()} />);
@@ -109,5 +118,46 @@ describe("DbErDiagram", () => {
     render(<DbErDiagram tables={tables} onSelectTable={vi.fn()} />);
     expect(screen.getAllByTestId("er-table")).toHaveLength(1);
     expect(screen.queryAllByTestId("er-edge")).toHaveLength(0);
+  });
+
+  it("routes a backward edge from the last card to the first inside the viewBox", () => {
+    const tables = [
+      table("users", ["id", "name"]),
+      table("posts", ["id"]),
+      table("tags", ["id"]),
+      table("comments", ["id", "user_id"], [
+        { from_column: "user_id", to_table: "users", to_column: "id" },
+      ]),
+    ];
+    render(<DbErDiagram tables={tables} onSelectTable={vi.fn()} />);
+    const edges = screen.getAllByTestId("er-edge");
+    expect(edges).toHaveLength(1);
+    const width = viewBoxWidth(screen.getByTestId("db-er-diagram"));
+    const xs = xCoordinates(edges[0].getAttribute("d")!);
+    expect(xs.length).toBeGreaterThan(0);
+    for (const x of xs) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThanOrEqual(width);
+    }
+  });
+
+  it("routes a same-column reference as a curve inside the viewBox", () => {
+    const tables = [
+      table("users", ["id", "name"]),
+      table("posts", ["id"]),
+      table("comments", ["id", "user_id"], [
+        { from_column: "user_id", to_table: "users", to_column: "id" },
+      ]),
+    ];
+    render(<DbErDiagram tables={tables} onSelectTable={vi.fn()} />);
+    const edges = screen.getAllByTestId("er-edge");
+    expect(edges).toHaveLength(1);
+    const width = viewBoxWidth(screen.getByTestId("db-er-diagram"));
+    const xs = xCoordinates(edges[0].getAttribute("d")!);
+    for (const x of xs) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThanOrEqual(width);
+    }
+    expect(xs[1]).toBeGreaterThan(xs[0]);
   });
 });
