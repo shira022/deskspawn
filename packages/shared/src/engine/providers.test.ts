@@ -40,9 +40,10 @@ vi.mock("@ai-sdk/amazon-bedrock", () => ({
 }));
 
 vi.mock("@ai-sdk/azure", () => ({
-  createAzure: vi.fn(() =>
-    vi.fn((modelId: string) => ({ provider: "azure", modelId })),
-  ),
+  createAzure: vi.fn(() => ({
+    chat: vi.fn((modelId: string) => ({ provider: "azure", modelId })),
+    responses: vi.fn((modelId: string) => ({ provider: "azure-responses", modelId })),
+  })),
 }));
 
 vi.mock("@ai-sdk/google-vertex/edge", () => ({
@@ -70,6 +71,7 @@ vi.mock("../lib/sidecar", () => ({
 // ── Imports (after vi.mock — hoisted by vitest) ───────────────────────────────
 
 import { getModel } from "./providers";
+import { PROVIDERS } from "./provider-adapters";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -81,6 +83,7 @@ import { sidecarBase, sidecarFetchWithToken } from "../lib/sidecar";
 import { providerCategories } from "../lib/constants";
 
 import type { ProviderConfig } from "./types";
+import type { ModelCompat } from "./model-capabilities";
 import type { ProviderKind } from "../types";
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
@@ -98,9 +101,11 @@ describe("getModel", () => {
     };
     const model = getModel(config) as any;
     expect(model).toEqual({ provider: "openai", modelId: "gpt-4o" });
+    // openai は SDK 既定の wire を維持するが、400 を 1 回だけ修復するガード fetch を注入する。
     expect(createOpenAI).toHaveBeenCalledWith({
       apiKey: "sk-test",
       baseURL: undefined,
+      fetch: expect.any(Function),
     });
   });
 
@@ -201,6 +206,7 @@ describe("getModel", () => {
       name: "openai-compatible",
       baseURL: "https://my-proxy.example.com/v1",
       apiKey: "custom-key",
+      fetch: expect.any(Function),
     });
   });
 
@@ -272,6 +278,8 @@ describe("getModel", () => {
     expect(createAzure).toHaveBeenCalledWith({
       apiKey: "azure-key",
       baseURL: "https://my-resource.openai.azure.com",
+      // compat 判定に依存せず常に wire guard を付ける。
+      fetch: expect.any(Function),
     });
   });
 
@@ -388,6 +396,15 @@ describe("getModel", () => {
     };
     expect(() => getModel(config)).toThrow(/unsupported provider/i);
   });
+
+  it("throws for prototype keys passed as provider", () => {
+    expect(() => getModel({ provider: "constructor", model: "x", apiKey: "key" })).toThrow(
+      /Unsupported provider/i,
+    );
+    expect(() => getModel({ provider: "__proto__", model: "x", apiKey: "key" })).toThrow(
+      /Unsupported provider/i,
+    );
+  });
 });
 
 // ── Coverage across every ProviderKind ────────────────────────────────────────
@@ -491,8 +508,9 @@ describe("getModel — all 9 providers", () => {
     );
   });
 
-  it("routes openai-compatible through the desktop sidecar (baseURL + token fetch)", () => {
+  it("routes openai-compatible through the desktop sidecar (baseURL + token fetch)", async () => {
     isDesktopEnvMock.mockReturnValue(true);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
 
     const model = getModel(COMPLETE_CONFIGS["openai-compatible"]) as unknown as ModelLike;
     expect(model.modelId).toBe("my-model");
@@ -500,18 +518,33 @@ describe("getModel — all 9 providers", () => {
     const calls = vi.mocked(createOpenAICompatible).mock.calls;
     const opts = calls[calls.length - 1][0];
     expect(opts.baseURL).toBe(`${sidecarBase()}/v1`);
-    expect(opts.fetch).toBe(sidecarFetchWithToken);
+    expect(opts.fetch).toBeTypeOf("function");
+
+    await opts.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "my-model" }),
+    });
+    expect(sidecarFetchWithToken).toHaveBeenCalled();
   });
 
-  it("routes openai-compatible through the plain web fetch (custom endpoint, no token fetch)", () => {
+  it("routes openai-compatible through the plain web fetch (custom endpoint, no token fetch)", async () => {
     isDesktopEnvMock.mockReturnValue(false);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
 
     getModel(COMPLETE_CONFIGS["openai-compatible"]);
 
     const calls = vi.mocked(createOpenAICompatible).mock.calls;
     const opts = calls[calls.length - 1][0];
     expect(opts.baseURL).toBe("https://my-proxy.example.com/v1");
-    expect(opts.fetch).toBeUndefined();
+    expect(opts.fetch).toBeTypeOf("function");
+
+    await opts.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "my-model" }),
+    });
+    expect(sidecarFetchWithToken).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("routes desktop ollama through the sidecar local proxy with x-local-endpoint", async () => {
@@ -729,5 +762,223 @@ describe("getModel — error messages name the provider and the fix", () => {
     expect(message).toContain('"unknown-provider"');
     expect(message).toMatch(/Supported:/);
     expect(message).toContain("openai-compatible");
+  });
+});
+
+// ── capability layer への配線 ──────────────────────────────────────────────────
+
+describe("getModel — capability-aware routing", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isDesktopEnvMock.mockReturnValue(false);
+  });
+
+  function lastOpenAIClient(): any {
+    const results = vi.mocked(createOpenAI).mock.results;
+    return results[results.length - 1].value;
+  }
+
+  function lastOpenAICompatibleOptions(): any {
+    const calls = vi.mocked(createOpenAICompatible).mock.calls;
+    return calls[calls.length - 1][0];
+  }
+
+  function lastAzureOptions(): any {
+    const calls = vi.mocked(createAzure).mock.calls;
+    return calls[calls.length - 1][0];
+  }
+
+  async function sentBodyFor(options: any, model: string): Promise<Record<string, unknown>> {
+    let body: Record<string, unknown> = {};
+    const fetchStub = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ error: { message: "captured" } }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchStub);
+    await options.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, max_tokens: 4096 }),
+    });
+    return body;
+  }
+
+  it("openai + gpt-6-luna は client.responses を選び chat は呼ばない", () => {
+    const model = getModel({
+      provider: "openai",
+      model: "gpt-6-luna",
+      apiKey: "sk-test",
+    }) as any;
+
+    expect(model).toEqual({ provider: "openai-responses", modelId: "gpt-6-luna" });
+    const client = lastOpenAIClient();
+    expect(client.responses).toHaveBeenCalledWith("gpt-6-luna");
+    expect(client.chat).not.toHaveBeenCalled();
+  });
+
+  it("openai + gpt-4o は client.chat を選び responses は呼ばない", () => {
+    const model = getModel({
+      provider: "openai",
+      model: "gpt-4o",
+      apiKey: "sk-test",
+    }) as any;
+
+    expect(model).toEqual({ provider: "openai", modelId: "gpt-4o" });
+    const client = lastOpenAIClient();
+    expect(client.chat).toHaveBeenCalledWith("gpt-4o");
+    expect(client.responses).not.toHaveBeenCalled();
+  });
+
+  it("getModel(cfg, compat) に渡した protocol が使われる", () => {
+    const compat: ModelCompat = {
+      protocol: "responses",
+      supportsTemperature: false,
+      source: "pattern",
+    };
+    const model = getModel(
+      { provider: "openai", model: "gpt-4o", apiKey: "sk-test" },
+      compat,
+    ) as any;
+
+    expect(model).toEqual({ provider: "openai-responses", modelId: "gpt-4o" });
+    const client = lastOpenAIClient();
+    expect(client.responses).toHaveBeenCalledWith("gpt-4o");
+    expect(client.chat).not.toHaveBeenCalled();
+  });
+
+  it("openai-compatible の modern モデルは guard が max_tokens を移す", async () => {
+    getModel({
+      provider: "openai-compatible",
+      model: "gpt-6-luna",
+      apiKey: "custom-key",
+      customEndpoint: "https://proxy.example.com/v1",
+    });
+
+    const body = await sentBodyFor(lastOpenAICompatibleOptions(), "gpt-6-luna");
+    expect(body).toEqual({ model: "gpt-6-luna", max_completion_tokens: 4096 });
+  });
+
+  it("openai-compatible + denylist モデルは guard も書き換えない", async () => {
+    getModel({
+      provider: "openai-compatible",
+      model: "deepseek-chat",
+      apiKey: "custom-key",
+      customEndpoint: "https://proxy.example.com/v1",
+    });
+
+    const body = await sentBodyFor(lastOpenAICompatibleOptions(), "deepseek-chat");
+    expect(body).toEqual({ model: "deepseek-chat", max_tokens: 4096 });
+  });
+
+  it("override の rewriteMaxTokensTo: 'max_tokens' が gpt-6 の書き換えを止める", async () => {
+    getModel({
+      provider: "openai-compatible",
+      model: "gpt-6-luna",
+      apiKey: "custom-key",
+      customEndpoint: "https://proxy.example.com/v1",
+      modelCompat: { rewriteMaxTokensTo: "max_tokens" },
+    });
+
+    const body = await sentBodyFor(lastOpenAICompatibleOptions(), "gpt-6-luna");
+    expect(body).toEqual({ model: "gpt-6-luna", max_tokens: 4096 });
+  });
+
+  it("compat 未指定 + config.modelCompat ありでフォールバック解決して chat を選ぶ", () => {
+    const model = getModel({
+      provider: "openai",
+      model: "gpt-6-luna",
+      apiKey: "sk-test",
+      modelCompat: { protocol: "chat" },
+    }) as any;
+
+    expect(model).toEqual({ provider: "openai", modelId: "gpt-6-luna" });
+    const client = lastOpenAIClient();
+    expect(client.chat).toHaveBeenCalledWith("gpt-6-luna");
+    expect(client.responses).not.toHaveBeenCalled();
+  });
+
+  it("openai は SDK が wire を選ぶため事前書き換えせずエラー駆動のみ", async () => {
+    getModel({
+      provider: "openai",
+      model: "gpt-6-luna",
+      apiKey: "sk-test",
+    });
+    const calls = vi.mocked(createOpenAI).mock.calls;
+    const opts = calls[calls.length - 1][0];
+    const body = await sentBodyFor(opts, "gpt-6-luna");
+    expect(body).toEqual({ model: "gpt-6-luna", max_tokens: 4096 });
+  });
+
+  it("azure-foundry は compat 判定に関わらず常に wire guard fetch を付ける", () => {
+    getModel({
+      provider: "azure-foundry",
+      model: "gpt-6-luna",
+      apiKey: "azure-key",
+      customEndpoint: "https://my-resource.openai.azure.com",
+    });
+    expect(lastAzureOptions().fetch).toBeTypeOf("function");
+
+    getModel({
+      provider: "azure-foundry",
+      model: "gpt-4o",
+      apiKey: "azure-key",
+      customEndpoint: "https://my-resource.openai.azure.com",
+    });
+    // gpt-4o（allowlist 外）も無防備にしない。
+    expect(lastAzureOptions().fetch).toBeTypeOf("function");
+  });
+
+  it("PROVIDERS は Object.freeze で不変化されている", () => {
+    expect(Object.isFrozen(PROVIDERS)).toBe(true);
+  });
+
+  it("ollama / lm-studio は送信ボディを {model, max_tokens} のまま維持する", async () => {
+    isDesktopEnvMock.mockReturnValue(true);
+
+    for (const config of [
+      { provider: "ollama", model: "llama3.2" },
+      { provider: "lm-studio", model: "qwen2.5-7b-instruct" },
+    ] as ProviderConfig[]) {
+      getModel(config);
+      const body = await sentBodyFor(lastOpenAICompatibleOptions(), config.model);
+      expect(body).toEqual({ model: config.model, max_tokens: 4096 });
+    }
+  });
+
+  it("desktop 合成の openai-compatible は再送でも sidecarFetchWithToken を通る", async () => {
+    isDesktopEnvMock.mockReturnValue(true);
+    const responses = [
+      new Response(
+        JSON.stringify({
+          error: {
+            message: "'max_tokens' is not supported with this model. Use 'max_completion_tokens'.",
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      ),
+      new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    ];
+    const fetchStub = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      responses.shift()!,
+    );
+    vi.stubGlobal("fetch", fetchStub);
+
+    getModel(COMPLETE_CONFIGS["openai-compatible"]);
+    const opts = lastOpenAICompatibleOptions();
+    const result = await opts.fetch!("https://example.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "my-model", max_tokens: 64 }),
+    });
+
+    expect(sidecarFetchWithToken).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchStub.mock.calls[1][1]?.body))).toEqual({
+      model: "my-model",
+      max_completion_tokens: 64,
+    });
+    expect(result.status).toBe(200);
   });
 });

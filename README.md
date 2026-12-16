@@ -31,8 +31,8 @@
   <a href="https://github.com/shira022/deskspawn/forks">
     <img src="https://img.shields.io/github/forks/shira022/deskspawn?style=flat-square&label=Forks" alt="Forks">
   </a>
-  <a href="https://agentskills.io">
-    <img src="https://img.shields.io/badge/agentskills.io-compatible-8b5cf6?style=flat-square" alt="agentskills.io">
+  <a href="docs/agent-harness.md">
+    <img src="https://img.shields.io/badge/agent%20harness-AGENTS.md%20%2B%20skills-8b5cf6?style=flat-square" alt="agent harness">
   </a>
   <a href="https://github.com/shira022/deskspawn/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License">
@@ -102,7 +102,7 @@ There are three ways to get DeskSpawn. Pick the one that matches your situation.
 <https://apps.microsoft.com/detail/9ntl90c2lxm1>
 
 The Store build is **Microsoft-signed** (no SmartScreen warning) and receives its
-**updates through the Store** — its built-in self-updater is disabled (ADR-0017).
+**updates through the Store** — its built-in self-updater is disabled (ADR-017).
 
 **Windows / Linux — GitHub Releases:**
 
@@ -272,6 +272,28 @@ See [SECURITY.md](SECURITY.md) for the coordinated disclosure process.
 | **Storage** | Real files + SQLite (desktop) / IndexedDB (web) |
 | **Internationalization** | i18next + react-i18next |
 | **Testing** | Vitest + Testing Library + Playwright (E2E) + Rust tests |
+
+---
+
+## 🤖 For AI coding agents
+
+This repository ships **one** harness, and every agent reads the same files — no per-tool copies.
+
+- **Start here**: [`AGENTS.md`](AGENTS.md). Rules, the skill index (skill → when to use → path), the
+  memory map, the ADR policy and the command list all live there.
+- **Skills**: `.agents/skills/<name>/SKILL.md`, [agentskills.io](https://agentskills.io) format
+  (`name` + `description` frontmatter). They are discovered natively by Codex, Copilot, Cursor,
+  OpenCode, Hermes and Gemini CLI; any other agent reaches them through the paths listed in
+  `AGENTS.md`.
+- **Decisions**: [`docs/adr/README.md`](docs/adr/README.md) indexes every architecture decision. Read
+  it before a non-trivial change; record new decisions with the `decision-recorder` skill.
+- **Learnings**: [`learnings/`](learnings/) holds distilled, evidence-backed knowledge from past work.
+- **Detail**: [`docs/agent-harness.md`](docs/agent-harness.md) covers phases, artifacts, session
+  isolation, capacity limits and client compatibility.
+
+Requirements: Claude Code must be **v2.1.277 or newer** (older builds read neither `AGENTS.md` nor
+`.agents/skills`; we do not ship a `CLAUDE.md` copy on purpose). CI (`harness-check`) validates skill
+frontmatter, the skill index, the ADR index and English-only content.
 
 ---
 

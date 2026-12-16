@@ -23,7 +23,7 @@ for evaluation. For real work, install or build the desktop app.
 
 Installing from the Store gives you a **Microsoft-signed package** (no SmartScreen
 warning) and **Store-managed updates** — the built-in self-updater is disabled in
-that build (see ADR-0017).
+that build (see ADR-017).
 
 ### Install from GitHub Releases
 
@@ -62,7 +62,7 @@ startup. You can always download the newest installer manually from
 [GitHub Releases](https://github.com/shira022/deskspawn/releases).
 
 > 💡 **Installed from the Microsoft Store?** Updates are delivered by the Store —
-> the built-in self-updater is disabled in that build (see ADR-0017 in `docs/adr/`).
+> the built-in self-updater is disabled in that build (see ADR-017 in `docs/adr/`).
 
 ---
 

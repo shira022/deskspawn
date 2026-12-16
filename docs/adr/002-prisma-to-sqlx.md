@@ -1,15 +1,15 @@
-# ADR-002: データベース基盤の Prisma → sqlx 変更
+# ADR-002: Database layer moved from Prisma to sqlx
 
 ## Status
 accepted
 
 ## Context
-初期設計ではDBアクセスにPrisma（Node.jsベース）を検討した。しかしアーキテクチャがRust（Tauri）をシェルとする方針に確定し、DBアクセス層をRustネイティブに統一する方が、プロセス境界を減らし、型安全性とパフォーマンスの両面で優位と判断した。
+In the initial design, Prisma (Node.js based) was considered for database access. However, once the architecture was settled on using Rust (Tauri) as the shell, we judged that unifying the database access layer natively in Rust would reduce the process boundary and be superior in both type safety and performance.
 
 ## Decision
-Rust製のsqlx（SQLite対応・コンパイル時クエリ検証）をDB基盤として採用する。Prismaは不採用とする。
+Adopt the Rust-based sqlx (SQLite support, compile-time query verification) as the database foundation. Prisma is not adopted.
 
 ## Consequences
-- Rustプロセス内でDBに直接アクセスでき、Nodeプロセスを経由しない
-- コンパイル時のクエリ検証により実行時エラーが減少
-- SQLiteのマイグレーションは `sqlx migrate` で管理
+- The database can be accessed directly inside the Rust process, without going through a Node process
+- Compile-time query verification reduces runtime errors
+- SQLite migrations are managed with `sqlx migrate`

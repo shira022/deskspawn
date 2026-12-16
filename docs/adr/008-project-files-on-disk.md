@@ -1,22 +1,22 @@
-# ADR-008: プロジェクト実体のディスク化（OPFS廃止）
+# ADR-008: Project files live on disk (OPFS removed)
 
 ## Status
 accepted
 
 ## Context
-Web版はブラウザ内蔵のOPFS（Origin Private File System）とIndexedDBにプロジェクトファイルを保存していた。デスクトップ版も当初これを踏襲し、フロントの編集データはOPFS、AIの作業データはpreviewコピーと、**同一プロジェクトの実体が2重化**していた。プレビュー表示のたびにフロントが全ファイルをsidecarへ送信する方式で、同期ずれやファイル欠落（package.json未作成時のbun install失敗等）が発生していた。
+The web version saved project files in the browser's built-in OPFS (Origin Private File System) and IndexedDB. The desktop version initially followed this as well, with the front-end edit data in OPFS and the AI's working data in a preview copy, so **the body of the same project was duplicated**. The front end sent all files to the sidecar every time a preview was displayed, which caused sync drift and missing files (such as bun install failing when package.json had not been created).
 
 ## Decision
-デスクトップ版では**プロジェクト実体をディスク上の実ファイルに一本化**する。
+In the desktop version, **consolidate the project body into real files on disk**.
 
-- 保存先: `~/deskspawn/projects/<projectId>/`（ADR-007）
-- ユーザー編集（フロントUI）とAI編集（sidecar）の**両方が同一ディレクトリを参照**
-- ファイル読み書きはRust IPC経由（`engine/security.rs` の拡張子許可・パストラバーサル防御を適用）
-- プレビューは実体ディレクトリで直接viteを起動（previewコピー廃止）
-- Web版はOPFSを維持（プラットフォーム別分岐）
+- Save location: `~/deskspawn/projects/<projectId>/` (ADR-007)
+- **Both** user edits (front-end UI) and AI edits (sidecar) **reference the same directory**
+- File reads and writes go through Rust IPC (with the extension allowlist and path traversal defenses of `engine/security.rs` applied)
+- Preview launches vite directly in the body directory (preview copies removed)
+- The web version keeps OPFS (branching per platform)
 
 ## Consequences
-- 2重管理・同期問題が根本解消。エクスプローラーで直接ファイル確認が可能
-- セキュリティ境界がRust側に集約され、パストラバーサル等のリスクを低減
-- チェックポイント・スクリーンショット等が実体ディレクトリ配下の `.deskspawn/` に自己完結
-- Web/Desktopで保存層が分岐するため、アダプタ（storage.ts / storage-desktop.ts）で透過的に切替
+- Dual management and sync problems are fundamentally resolved. Files can be checked directly in Explorer
+- The security boundary is consolidated on the Rust side, reducing risks such as path traversal
+- Checkpoints, screenshots and similar are self-contained under `.deskspawn/` inside the body directory
+- Because the storage layer branches between web and desktop, it is switched transparently by adapters (storage.ts / storage-desktop.ts)

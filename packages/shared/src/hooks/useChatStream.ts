@@ -16,6 +16,7 @@ import type { QaVerdict } from "../engine/orchestrator";
 import { loadApiKey } from "../lib/storage";
 import i18n from "../lib/i18n";
 import { calculateCost } from "../lib/cost";
+import { resolveModelCompat } from "../engine/model-capabilities";
 
 // ── Lazy engine loading ───────────────────────────────────────────────────────
 
@@ -739,13 +740,18 @@ export function useChatStream(): UseChatStreamReturn {
         }
 
         // Configure the model (may throw — missing API key, unsupported provider, etc.)
+        // 互換解決は getModel と同じ値を使う。この経路では temperature を新たに送らない。
+        const compat = resolveModelCompat({
+          provider: cfg.provider,
+          model: cfg.model,
+        });
         const model = getModel({
           provider: cfg.provider,
           model: cfg.model,
           apiKey: apiKey || undefined,
           customEndpoint: cfg.customEndpoint,
           region: cfg.region,
-        });
+        }, compat);
 
       // Build tool set
       const allToolExecs: Record<string, any> = {
@@ -1012,6 +1018,9 @@ export function useChatStream(): UseChatStreamReturn {
           agentTier === "auto"
             ? null
             : (Number(agentTier.slice(1)) as PipelineTierLevel),
+          // パイプライン経路（coder フェーズ等）へ互換解決結果を届ける。
+          // これが無いと runPhase 内の temperature / maxOutputTokens が落ちない。
+          compat,
         );
 
         generationActive.current = false;
