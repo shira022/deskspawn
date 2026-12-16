@@ -1,7 +1,13 @@
-# plan — Requirements Gathering & Task Planning
+---
+name: plan
+description: Turns a new feature or epic request into a structured implementation plan with task assignments and team formation. Use when a new feature, epic, or significant change starts, before any code is written.
+license: MIT
+metadata:
+  version: "2.0.0"
+  category: delivery
+---
 
-> **Context Note**: These skills govern DeskSpawn (the tool) development — a Tauri v2 + React + TypeScript app. They **do not** apply to the generated web apps (which are pure Vite + React + TypeScript, no Rust/Tauri). Code generation for user apps is handled by the sidecar AI system prompt, not these skills.
->
+# plan — Requirements Gathering & Task Planning
 
 ## Purpose
 

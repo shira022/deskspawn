@@ -1,24 +1,24 @@
 # ADR Template
 
 ## Title
-（決定のタイトル — 簡潔に）
+`# ADR-NNN: <short, descriptive decision title>`
 
 ## Status
 proposed / accepted / superseded / deprecated
 
 ## Context
-（この決定に至った背景・問題・制約。個人情報・絶対パスは記載しないこと）
+The problem, constraints and forces that led here. No personal information and no absolute paths.
 
 ## Decision
-（採用した解決策とその理由）
+What was chosen, and why.
 
 ## Consequences
-（決定による影響：良い面・悪い面・トレードオフ）
+What improves, what gets worse, and what is now constrained. State the trade-off explicitly.
 
 ---
 
-## 🔒 個人情報・機密情報の禁止（必須）
+## Privacy — mandatory
 
-- ❌ ユーザー名・個人名・メールアドレス・APIキー・トークン・シークレット
-- ❌ 絶対パス（例: `C:\Users\<user>\...`）→ 常に `~/` 相対表記 or `<USER_HOME>` プレースホルダを使用
-- コミット前に自己チェックすること（decision-recorderスキルのチェックリスト参照）
+- No usernames, personal names, email addresses, API keys, tokens or secrets.
+- No absolute paths (e.g. `C:\Users\<user>\...`) — always use `~/` or the `<USER_HOME>` placeholder.
+- Run the self-check in `.agents/skills/decision-recorder/SKILL.md` before committing.

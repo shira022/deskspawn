@@ -1,7 +1,13 @@
-# verify — Local Verification Pipeline
+---
+name: verify
+description: Runs the local verification pipeline (lint, typecheck, tests, build, version consistency) and writes a machine-readable verify report. Use when implementation is complete or after fixes, before review and merge.
+license: MIT
+metadata:
+  version: "2.0.0"
+  category: quality
+---
 
-> **Context Note**: These skills govern DeskSpawn (the tool) development — a Tauri v2 + React + TypeScript app. They **do not** apply to the generated web apps (which are pure Vite + React + TypeScript, no Rust/Tauri). Code generation for user apps is handled by the sidecar AI system prompt, not these skills.
->
+# verify — Local Verification Pipeline
 
 ## Purpose
 
@@ -100,31 +106,31 @@ npm run tauri build -- --debug
 
 ### Stage 7: Version Consistency Check (ALWAYS)
 
-**DeskSpawnは全パッケージ単一バージョン方針**（ADR: リリース時にGitHubタグ=アプリ内全箇所が一致）。リリース前・バージョン変更時は必ず実行する:
+**DeskSpawn ships every package at a single version** — the release tag and every in-app version must match. Run this before a release and after any version change:
 
 ```bash
-node scripts/check-versions.mjs            # 全箇所の一致を確認
-node scripts/check-versions.mjs 0.4.1      # 指定バージョンとの一致を確認
+node scripts/check-versions.mjs            # verify all locations match each other
+node scripts/check-versions.mjs 0.4.1      # verify they match a specific version
 ```
 
-**バージョン定義箇所（すべて同一でなければならない）**:
-| ファイル | 役割 |
+**Every place a version is defined (all must be identical)**:
+| File | Role |
 |---------|------|
-| `package.json`（ルート） | モノレポ管理 |
-| `apps/web/package.json` | Web版（デモ/ブラウザ版） |
-| `apps/desktop/package.json` | デスクトップ版フロント |
-| `apps/desktop/sidecar/package.json` | AIサイドカー |
-| `apps/desktop/src-tauri/tauri.conf.json` | Tauriアプリ本体（インストーラ名に反映） |
-| `apps/desktop/src-tauri/Cargo.toml` | Rustバックエンド |
-| `apps/desktop/src-tauri/Cargo.lock` | Rustロック（cargo buildで自動更新されるが確認対象） |
-| `packages/*/package.json`（ai-core/config/ui） | 内部共有パッケージ（npm公開しないため単一バージョン） |
+| `package.json` (root) | monorepo management |
+| `apps/web/package.json` | web build (demo / browser) |
+| `apps/desktop/package.json` | desktop frontend |
+| `apps/desktop/sidecar/package.json` | AI sidecar |
+| `apps/desktop/src-tauri/tauri.conf.json` | Tauri app (feeds the installer name) |
+| `apps/desktop/src-tauri/Cargo.toml` | Rust backend |
+| `apps/desktop/src-tauri/Cargo.lock` | Rust lockfile (updated by cargo build, still checked) |
+| `packages/*/package.json` (ai-core/config/ui) | internal shared packages (not published, single version) |
 
-**Pass condition**: 全箇所が同一バージョン（SemVer 3桁 `major.minor.patch`）。不一致は BLOCKER。
-**バージョン更新手順**: `python3 scripts/set-version.py <new-version>`（または各ファイルのversionフィールドを手動更新）→ `node scripts/check-versions.mjs <new-version>` で確認 → Cargo.lockのdeskspawn-desktopエントリも更新（`cargo build` が自動更新するが、コミット前に必ず一致させる）。
+**Pass condition**: every location holds the same version (three-part SemVer `major.minor.patch`). Any mismatch is a BLOCKER.
+**Bump procedure**: `python3 scripts/set-version.py <new-version>` (or edit each version field by hand) → confirm with `node scripts/check-versions.mjs <new-version>` → keep the `deskspawn-desktop` entry in Cargo.lock in step (`cargo build` rewrites it, so align it before committing).
 
-**Pitfall**: 
-- GitHubタグ（v0.4.0等）とアプリ内バージョン（0.2.0等）の不一致を過去に発生させた実績あり。**タグ作成前に必ず本チェックを実行**すること
-- Cargo.lockのdeskspawn-desktopは手動で書き換えても次回cargo buildで上書きされる。必ずソース（Cargo.toml）と揃えること
+**Pitfall**:
+- A GitHub tag (e.g. v0.4.0) has previously diverged from the in-app version (0.2.0). **Always run this check before creating a tag.**
+- Hand-editing the `deskspawn-desktop` entry in Cargo.lock is overwritten by the next cargo build; always align it from the source (`Cargo.toml`).
 
 ## Error Handling
 

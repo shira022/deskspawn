@@ -36,7 +36,7 @@ git checkout develop && git pull
 git checkout -b release/vX.Y.Z
 python3 scripts/set-version.py X.Y.Z          # 9 manifests + MSIX (X.Y.Z.0)
 (cd apps/desktop/src-tauri && cargo update -p deskspawn-desktop)
-node scripts/check-versions.mjs                # must print 全箇所一致
+node scripts/check-versions.mjs                # must print the all-locations-match line
 ```
 
 Commit as `chore(release): vX.Y.Z`, open a PR to `develop`, let CI pass, merge.

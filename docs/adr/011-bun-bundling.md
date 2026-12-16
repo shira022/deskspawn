@@ -1,22 +1,22 @@
-# ADR-011: bunの同梱・初回展開
+# ADR-011: Bundle and unpack the bun runtime
 
 ## Status
 accepted
 
 ## Context
-生成アプリの依存インストール・dev server起動・テストにはbunを使用する（ADR-010）。配布時にユーザーへNode.js等のランタイムインストールを強いるのは、セットアップ障壁が高い。一方、システム全体にランタイムをインストールする方式は、バージョン衝突やホスト環境の汚染リスクがある。
+bun is used for installing the dependencies of generated apps, starting the dev server and running tests (ADR-010). Forcing users to install a runtime such as Node.js at distribution time is a high setup barrier. On the other hand, installing a runtime system-wide carries the risk of version conflicts and pollution of the host environment.
 
 ## Decision
-**bun.exeをアプリに同梱し、初回起動時に `~/deskspawn/tools/bun/` へ展開**する。
+**Bundle bun.exe with the app and unpack it to `~/deskspawn/tools/bun/` on first launch**.
 
-- サイズ約100MBを許容し、オフラインでも初回セットアップが完結
-- ユーザーのホスト環境（Node/npm）は一切変更しない
-- 開発中は `dev/tools/bun/` を利用（配布時は同梱に切替）
-- sidecarのbun解決は環境非依存の3段階: 1) `process.env.BUN_PATH`（明示指定を最優先、配布時の同梱bun切替にも使用）→ 2) PATH探索（Windows: `where bun` / Unix: `which bun`）→ 3) `os.homedir()` ベースの既定レイアウト。cwd非依存で起動
-- 実ユーザー名入りの絶対パスのハードコードを排除（公開リポジトリへの情報混入と他マシンでの preview 失敗を防止）
+- Accept a size of about 100MB so that first-time setup completes even offline
+- Do not change the user's host environment (Node/npm) at all
+- During development, use `dev/tools/bun/` (switch to the bundled one at distribution time)
+- The sidecar resolves bun in three environment-independent steps: 1) `process.env.BUN_PATH` (an explicit specification takes the highest priority, also used to switch to the bundled bun at distribution time) → 2) PATH search (Windows: `where bun` / Unix: `which bun`) → 3) `os.homedir()`-based default layout. Starts independent of cwd
+- Eliminate hardcoding of absolute paths containing real usernames (preventing information leakage into the public repository and preview failures on other machines)
 
 ## Consequences
-- ユーザーはbunの存在を意識せずに、インストール・起動・テストが動作
-- ホストのランタイム環境が常にクリーン（Windowsホスト最小化方針と整合）
-- 同梱バイナリの更新はリリースごとの管理が必要
-- 初回展開の失敗時は `~/deskspawn/tools/bun/` の再展開で復旧可能
+- Users can install, start and test without being aware of bun's existence
+- The host runtime environment is always clean (consistent with the Windows host minimization policy)
+- Updating the bundled binary must be managed per release
+- If first-time unpacking fails, it can be recovered by re-unpacking to `~/deskspawn/tools/bun/`
