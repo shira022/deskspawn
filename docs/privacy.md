@@ -20,13 +20,12 @@ DeskSpawn communicates externally only for the following purposes.
 | **The AI provider you configured** (OpenAI / Google / Azure / any custom endpoint, etc.) | Chat prompts, conversation history, generation instructions, and the provider's API credentials | AI inference for app generation and chat responses |
 | **models.dev** | Requests containing no personally identifying information | Fetching the model list and pricing information |
 | **npm registry** | Requests containing no personally identifying information | Installing dependency packages for generated apps |
-| **WebContainer hosts (web version only, StackBlitz family)** | Requests containing no personally identifying information | Fetching and booting the in-browser runtime (Node.js / WASM, etc.) |
 | **GitHub (shira022.github.io)** | Requests containing no personally identifying information | Update checks for the desktop version (disabled in the Microsoft Store version) |
 
 - **Transmissions to the AI provider take place under the account and contract you configured yourself.**
   How far anything is sent to which provider is governed by each provider's privacy policy.
 - If a generated app communicates externally, that is behavior on the generated artifact's side and is separate from data collection by DeskSpawn itself.
-- No transmissions other than the above are made. Each destination is required for DeskSpawn's features (AI inference, model list and pricing lookup, dependency package installation, update checks, and starting the web version runtime).
+- No transmissions other than the above are made. Each destination is required for DeskSpawn's features (AI inference, model list and pricing lookup, dependency package installation and update checks). The marketing site is a static page: it loads no third-party analytics, fonts or runtimes.
 
 ## 2. Data stored locally
 
@@ -34,7 +33,6 @@ DeskSpawn communicates externally only for the following purposes.
 |---|---|
 | **OS keychain** (Windows Credential Manager / macOS Keychain) | AI provider API keys for the desktop version. **If the keychain is unavailable, keys are never saved to a plain-text file** (the save itself fails and the app displays that fact inside the app). Keys that older versions stored in plain text are automatically migrated to the keychain when read (if migration is impossible, the plain text is not deleted and the app shows a warning inside the app) |
 | `~/deskspawn/` (local files) | Source code of the apps you created, chat history (SQLite), settings (JSON), registry |
-| Web version browser (IndexedDB / OPFS / localStorage) | Language settings, UI state, AI settings, chat history, and generated app files. **Web version API keys are saved in plain text in the browser's IndexedDB only if the user consents** (you can also choose to use them in this tab only. This point is also documented in [SECURITY.md](https://github.com/shira022/deskspawn/blob/main/SECURITY.md)) |
 
 Saving project files, chat history, and settings all stays on your device, and the DeskSpawn developers never access them. However, the content described in section 1 is passed to the destinations listed there (those fall under the destinations' privacy policies).
 

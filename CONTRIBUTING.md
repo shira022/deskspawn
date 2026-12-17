@@ -31,7 +31,7 @@ cd apps/desktop && bun scripts/build-sidecar.mjs && cd ../..
 ### Development Workflow
 
 ```bash
-# Web app dev server (Vite) — http://localhost:5173
+# Marketing site dev server (Vite) — http://localhost:5173
 pnpm dev
 
 # Desktop app (Tauri dev mode)
@@ -163,8 +163,7 @@ pnpm test:e2e
 > error instead of falling back to a plain-text file.
 >
 > Prefer `pnpm test:e2e:real` (desktop-only + cleanup) over the raw command
-> above, since `pnpm test:e2e` also targets the web suite which needs a live
-> CDP server.
+> above, since `pnpm test:e2e` also runs the web static-site smoke suite.
 
 ## Branch Strategy
 
@@ -278,10 +277,11 @@ Please review [SECURITY.md](SECURITY.md) for our security policy and vulnerabili
 
 - No `eval()`, `new Function()`, or `innerHTML` with variable input
 - API keys must never be logged or sent to unintended endpoints
-- Desktop: use the OS keychain via Rust IPC for secrets; web: use the storage
-  layer (IndexedDB/OPFS) — web is evaluation-only
+- Desktop: use the OS keychain via Rust IPC for secrets. The browser app was
+  retired; the web build is a static marketing site with no secret storage
 - Library dependencies should be approved in PR review
-- All `connect-src` endpoints must be documented for CSP maintenance
+- Keep the static site's CSP in `apps/web/public/_headers` and
+  `apps/web/index.html` in sync
 - ADRs must never contain personal information (real paths, API keys, tokens)
 
 ## License
