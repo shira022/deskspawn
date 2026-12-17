@@ -459,17 +459,17 @@ export function summarizePipelineResult(
         parts.push("⚠️ **ステータス**: 検証で問題が指摘され、修正を適用しました。最終状態はまだ確認されていません。\n");
       } else if (verificationFailed) {
         parts.push("⚠️ **ステータス**: 一部の問題が検出されました。詳細は下の「フェーズ詳細」で確認できます。\n");
+      } else if (flowVerdict === 'failed') {
+        parts.push("❌ **ステータス**: 生成完了（動作検証に失敗）\n");
+        for (const failure of flowFailures) {
+          parts.push(`- ${failure}\n`);
+        }
       } else if (hasStepErrors) {
         parts.push(
           stepErrorTools.length > 0
             ? `ℹ️ **ステータス**: 生成中に次のツールでエラーが発生しました: ${stepErrorTools.join(', ')}（生成は完了しました）。\n`
             : `ℹ️ **ステータス**: 生成中に ${stepErrorCount} 件のツールエラーがありましたが、生成は完了しました。\n`,
         );
-      } else if (flowVerdict === 'failed') {
-        parts.push("❌ **ステータス**: 生成完了（動作検証に失敗）\n");
-        for (const failure of flowFailures) {
-          parts.push(`- ${failure}\n`);
-        }
       } else if (flowVerdict === 'current') {
         parts.push("✅ **ステータス**: 正常に生成されました\n");
       } else {
@@ -510,17 +510,17 @@ export function summarizePipelineResult(
         parts.push("⚠️ **Status**: Issues were reported during verification and fixes were applied. The final state has not been verified yet.\n");
       } else if (verificationFailed) {
         parts.push("⚠️ **Status**: Some issues were detected. Check 'Phase Details' below for more info.\n");
+      } else if (flowVerdict === 'failed') {
+        parts.push("❌ **Status**: Generated — runtime verification failed\n");
+        for (const failure of flowFailures) {
+          parts.push(`- ${failure}\n`);
+        }
       } else if (hasStepErrors) {
         parts.push(
           stepErrorTools.length > 0
             ? `ℹ️ **Status**: Tool errors occurred during generation: ${stepErrorTools.join(', ')} (the generation completed).\n`
             : `ℹ️ **Status**: ${stepErrorCount} tool error(s) occurred during generation, but the generation completed.\n`,
         );
-      } else if (flowVerdict === 'failed') {
-        parts.push("❌ **Status**: Generated — runtime verification failed\n");
-        for (const failure of flowFailures) {
-          parts.push(`- ${failure}\n`);
-        }
       } else if (flowVerdict === 'current') {
         parts.push("✅ **Status**: Generated successfully\n");
       } else {
