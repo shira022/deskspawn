@@ -545,7 +545,7 @@ pub fn import_app_zip(app: tauri::AppHandle) -> Result<AppMeta, String> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Failed to read zip entry: {}", e))?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| format!("Invalid zip entry name: {}", e))?.to_string();
 
         if entry.is_dir() {
             continue;
