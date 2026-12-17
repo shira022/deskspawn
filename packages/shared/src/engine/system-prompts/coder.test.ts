@@ -204,6 +204,22 @@ describe("coderPrompt", () => {
       expect(result).toContain("DO NOT MODIFY storage.ts");
     });
 
+    it("advertises the crud template only for the web stack", () => {
+      const result = coderPrompt();
+      expect(result).toContain('template: "crud"');
+      expect(result).toContain("web/IndexedDB stack only");
+    });
+
+    it("does not advertise the crud template on desktop and states the table/REST alternative", () => {
+      const result = desktopPrompt();
+      expect(result).not.toContain('template: "crud"');
+      expect(result).not.toContain("to auto-generate CRUD hooks");
+      expect(result).toContain('The "crud" template is NOT available for desktop apps');
+      expect(result).toContain("one SQLite table per entity with append-only migrations in src/lib/db.ts");
+      expect(result).toContain("one REST resource per entity under /api/<plural>");
+      expect(result).toContain("ADR-025");
+    });
+
     it("omits the desktop section when isDesktop=false/undefined", () => {
       const result = coderPrompt();
       expect(result).not.toContain("Desktop Full-Stack Mode");

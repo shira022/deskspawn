@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ── Mock all dependencies ──────────────────────────────────────────────────────
 
+const isDesktopEnvMock = vi.hoisted(() => vi.fn(() => false));
+vi.mock("../lib/platform", () => ({ isDesktopEnv: isDesktopEnvMock }));
+
 vi.mock("../lib/storage-opfs", () => ({
   readAppFile: vi.fn(),
   writeAppFile: vi.fn(),
@@ -36,10 +39,15 @@ import {
   loadChatHistory,
 } from "./tool-executors";
 
-import { readAppFile, listAppFiles } from "../lib/storage-opfs";
+import { readAppFile, writeAppFile, listAppFiles } from "../lib/storage-opfs";
 import { saveChatHistory, getChatHistory, getSetting, setSetting } from "../lib/storage";
+import { DESKTOP_CRUD_TEMPLATE_ERROR } from "./tool-executors";
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
+
+beforeEach(() => {
+  isDesktopEnvMock.mockReturnValue(false);
+});
 
 describe("setAppId / getAppId", () => {
   beforeEach(() => {
@@ -411,6 +419,57 @@ describe("applyArtifact security guard messages", () => {
 
     expect(result.success).toBe(true);
     expect(result.errors).toEqual([]);
+  });
+});
+
+// ── CRUD template action is stack-aware (crud is web-only) ─────────────────────
+
+describe("applyArtifact crud template by stack", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setAppId("test-app");
+  });
+
+  function applyTemplate() {
+    return applyArtifact({
+      actions: [{
+        type: "template",
+        template: "crud",
+        tableName: "task",
+        columns: [{ name: "title", sqlType: "TEXT", nullable: false }],
+      }],
+    } as any);
+  }
+
+  it("generates getStorage() hooks on the web stack", async () => {
+    const result = await applyTemplate();
+
+    expect(result.success).toBe(true);
+    expect(writeAppFile).toHaveBeenCalledWith(
+      "test-app",
+      "src/hooks/useTask.ts",
+      expect.stringContaining('import { getStorage } from "../lib/storage"'),
+    );
+    expect(writeAppFile).toHaveBeenCalledWith(
+      "test-app",
+      "src/hooks/useTask.ts",
+      expect.stringContaining("getStorage().getAll<Task>(COLLECTION)"),
+    );
+  });
+
+  it("rejects the crud template on desktop with actionable guidance", async () => {
+    isDesktopEnvMock.mockReturnValue(true);
+
+    const result = await applyTemplate();
+
+    expect(result.success).toBe(false);
+    expect(result.filesChanged).toEqual([]);
+    const errors = (result.errors || []).join(" ");
+    expect(errors).toContain(DESKTOP_CRUD_TEMPLATE_ERROR);
+    expect(errors).toContain("web-only");
+    expect(errors).toContain("src/lib/db.ts");
+    expect(errors).toContain("REST resource per entity");
+    expect(writeAppFile).not.toHaveBeenCalled();
   });
 });
 

@@ -133,7 +133,7 @@ export async function applyArtifact(artifact: Artifact, workspaceDir?: string): 
       try {
         await executeTemplateAction(action, result, root);
       } catch (e) {
-        result.errors!.push(`template: ${e}`);
+        result.errors!.push(`template: ${e instanceof Error ? e.message : String(e)}`);
         result.success = false;
       }
     } else if (action.type === 'file' && action.mode === 'file') {
@@ -215,6 +215,8 @@ export async function runShell(command: string): Promise<ShellExecResult> {
 
 // ── Template CRUD generation helpers ─────────────────────────────────────────
 
+export const DESKTOP_CRUD_TEMPLATE_ERROR = 'The "crud" template is web-only and is not available in desktop apps: the desktop template does not ship src/lib/storage.ts, so generated getStorage() hooks would have broken imports. For desktop apps, model each entity as a real SQLite table with append-only migrations in src/lib/db.ts and expose one REST resource per entity under /api/<plural> in src/server.ts (ADR-025). Write that code with mode="file" actions instead of a template action.';
+
 function toPascalCase(s: string): string {
   return s.split('_').filter(Boolean).map(p => p.charAt(0).toUpperCase() + p.slice(1)).join('');
 }
@@ -235,6 +237,8 @@ function sqlToTsType(sqlType: string, nullable: boolean): string {
 
 
 async function executeTemplateAction(action: TemplateAction, result: ApplyResult, workspaceRoot: string) {
+  throw new Error(DESKTOP_CRUD_TEMPLATE_ERROR);
+
   const { tableName, columns: rawColumns } = action;
   const pascalName = toPascalCase(tableName);
   const snakeName = toSnakeCase(tableName);

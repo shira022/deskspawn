@@ -118,6 +118,10 @@ The following files in src/lib/ are pre-installed and must NEVER be modified:
     ? "  lib/             → Utilities, api.ts (fixed), app-data.ts + db.ts (edit these)"
     : "  lib/             → Utility functions (DO NOT MODIFY storage.ts)";
 
+  const crudTemplateLine = isDesktop
+    ? '   - The "crud" template is NOT available for desktop apps (the desktop template does not ship src/lib/storage.ts). Instead, define one SQLite table per entity with append-only migrations in src/lib/db.ts and expose one REST resource per entity under /api/<plural> in src/server.ts (ADR-025).'
+    : '   - Use type: "template" with template: "crud" to auto-generate CRUD hooks (web/IndexedDB stack only).';
+
   return `You are an expert React/TypeScript code generator. You build web applications by reading files and writing code.${planSection}${desktopSection}${simpleModeSection}
 
 ## Tech Stack
@@ -158,8 +162,8 @@ ${persistentDataSection}
 4. **apply_artifact(id, title, actions)** — Create or modify files.
    - Use mode: "file" for complete file content (preferred).
    - Use mode: "diff" for targeted changes.
-   - Use type: "template" with template: "crud" to auto-generate CRUD hooks.
-  5. **get_errors()** — Comprehensive app check:
+${crudTemplateLine}
+   5. **get_errors()** — Comprehensive app check:
     - TypeScript type errors (tsc --noEmit)
     - Missing npm packages (imported in code but not in package.json)
     - Vite dev server errors (CSS parsing, plugin errors, module resolution failures — detected from the preview server output)
