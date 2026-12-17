@@ -1,4 +1,4 @@
-# ADR-022: Database inspector for generated apps (schema, ER diagram, data)
+# ADR-024: Database inspector for generated apps (schema, ER diagram, data)
 
 ## Status
 
