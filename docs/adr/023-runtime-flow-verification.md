@@ -30,10 +30,10 @@ bound the cost (`verifier` 15, `visual_qa` 5).
 ## Decision
 
 1. **Add a `run_flow_test` tool to the shared engine.** The model supplies only a declarative
-   action list — `steps[]` (`click` / `type` with a selector, role or visible text) and
-   `assertions[]` (`count`, `text-contains`, `sum`, `list-length` over a selector). The executable
-   script that runs inside the iframe is fixed in the application and never assembled from model
-   output. Rationale: generated code is already forbidden from using `eval` / `new Function` by the
+   action list — `steps[]` (`click` / `type` with a CSS selector or `text=<visible text>`, at most
+   10) and `assertions[]` (`count`, `text-contains`, `sum`, `not-blank` over a selector, at most
+   10). The executable script that runs inside the iframe is fixed in the application and never
+   assembled from model output. Rationale: generated code is already forbidden from using `eval` / `new Function` by the
    CSP and `FORBIDDEN_TS_PATTERNS` hardening; handing the model a second eval surface would
    contradict that policy and make results nondeterministic.
 2. **Run it as a pipeline gate for every tier, not only as a `visual_qa` tool.** The gate executes
