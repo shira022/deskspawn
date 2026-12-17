@@ -14,7 +14,7 @@ vi.mock("ai", () => ({
 
 // ── Imports (after vi.mock) ────────────────────────────────────────────────────
 
-import { tools, readFileTool, listFilesTool, applyArtifactTool, getErrorsTool, takeScreenshotTool } from "./tools";
+import { tools, readFileTool, listFilesTool, applyArtifactTool, getErrorsTool, takeScreenshotTool, runFlowTestTool } from "./tools";
 
 // Helper: access parameters regardless of TS types (mock returns different shape)
 function params(t: any) {
@@ -24,15 +24,16 @@ function params(t: any) {
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
 describe("tools", () => {
-  it("exports all 5 tools with correct keys", () => {
+  it("exports all 6 tools with correct keys", () => {
     const keys = Object.keys(tools);
-    expect(keys).toHaveLength(5);
+    expect(keys).toHaveLength(6);
     expect(keys).toEqual([
       "read_file",
       "list_files",
       "apply_artifact",
       "get_errors",
       "take_screenshot",
+      "run_flow_test",
     ]);
   });
 
@@ -239,6 +240,44 @@ describe("tools", () => {
         expect(result.data.waitAfterLoad).toBe(1500);
         expect(result.data.compareWithPrevious).toBe(false);
       }
+    });
+  });
+
+  describe("runFlowTestTool", () => {
+    const validInput = {
+      steps: [{ action: "type", target: "input[name='amount']", value: "1200" }],
+      assertions: [{ label: "list has 1 row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+    };
+
+    it("is registered as run_flow_test with an informative description", () => {
+      expect(tools.run_flow_test).toBe(runFlowTestTool);
+      expect(runFlowTestTool.description).toMatch(/clicking|typing|assert|visible|action/i);
+    });
+
+    it("parses valid steps and assertions", () => {
+      const result = params(runFlowTestTool).safeParse(validInput);
+      expect(result.success).toBe(true);
+    });
+
+    it("rejects empty steps", () => {
+      const result = params(runFlowTestTool).safeParse({ ...validInput, steps: [] });
+      expect(result.success).toBe(false);
+    });
+
+    it("rejects empty assertions", () => {
+      const result = params(runFlowTestTool).safeParse({ ...validInput, assertions: [] });
+      expect(result.success).toBe(false);
+    });
+
+    it("rejects unknown action and assertion kind", () => {
+      expect(params(runFlowTestTool).safeParse({
+        ...validInput,
+        steps: [{ action: "delete", target: "button" }],
+      }).success).toBe(false);
+      expect(params(runFlowTestTool).safeParse({
+        ...validInput,
+        assertions: [{ label: "x", kind: "equals", selector: "p", expected: "x" }],
+      }).success).toBe(false);
     });
   });
 

@@ -751,6 +751,71 @@ describe("R17: 失敗ツールを匿名の件数ではなく名前で報告す�
   });
 });
 
+describe("R18: フロー検証失敗は汎用ツールエラー行より優先される", () => {
+  const failures = ["save entry persists after reload", "total updates after a second entry"];
+  const clean = () => makeOutputs({ verifier: "All good", visual_qa: "✅ PASS" });
+
+  it("日本語: run_flow_test の失敗が step エラーでもアサーション名を報告する", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 1, stepErrorTools: ["run_flow_test"],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+    for (const failure of failures) {
+      expect(out).toContain(`- ${failure}`);
+    }
+    expect(out).not.toContain("件のツールエラー");
+    expect(out).not.toContain("次のツールでエラーが発生しました");
+  });
+
+  it("日本語: stepErrorTools が空でもフロー失敗が件数行より優先される", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 3, stepErrorTools: [],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("生成完了（動作検証に失敗）");
+    expect(out).toContain(`- ${failures[0]}`);
+    expect(out).not.toContain("3 件のツールエラー");
+  });
+
+  it("英語: a failed flow verdict outranks the generic tool-error line", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en",
+      stepErrorCount: 1, stepErrorTools: ["run_flow_test"],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("❌ **Status**: Generated — runtime verification failed");
+    for (const failure of failures) {
+      expect(out).toContain(`- ${failure}`);
+    }
+    expect(out).not.toContain("tool error");
+    expect(out).not.toContain("Tool errors occurred during generation");
+  });
+
+  it("英語: stepErrorTools が空でもフロー失敗が件数行より優先される", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en",
+      stepErrorCount: 3, stepErrorTools: [],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("Generated — runtime verification failed");
+    expect(out).toContain(`- ${failures[0]}`);
+    expect(out).not.toContain("3 tool error(s)");
+  });
+
+  it("フロー失敗でなければ従来どおりツールエラー行を出す（他分岐の非回帰）", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 2, stepErrorTools: ["get_errors"],
+      flowVerdict: "current",
+    });
+    expect(out).toContain("生成中に次のツールでエラーが発生しました: get_errors");
+    expect(out).not.toContain("動作検証に失敗");
+  });
+});
+
 // ── サマリの未到達分岐（概要抽出 / 警告ヒント / technical の各ステータス） ────
 
 describe("summarizePipelineResult: 概要抽出とステータス行の残り分岐", () => {

@@ -32,6 +32,7 @@ const m = vi.hoisted(() => ({
   applyArtifact: vi.fn(),
   getErrors: vi.fn(),
   takeScreenshot: vi.fn(),
+  runFlowTest: vi.fn(),
   createCheckpoint: vi.fn(),
   setAppId: vi.fn(),
   listCheckpoints: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock("../engine/tool-executors", () => ({
   applyArtifact: m.applyArtifact,
   getErrors: m.getErrors,
   takeScreenshot: m.takeScreenshot,
+  run_flow_test: m.runFlowTest,
   createCheckpoint: m.createCheckpoint,
 }));
 
@@ -107,6 +109,7 @@ interface Hooks {
   onStepProgress?: (phase: string, progress: { step: number; maxSteps: number }) => void;
   onRateLimit?: (phase: string, retryCount: number, maxRetries: number, waitMs: number) => void;
   onContinuation?: (phase: string, round: number, maxRounds: number) => void;
+  onFlowCheck?: (criteria: unknown) => Promise<{ ran: boolean; passed: boolean; failures: string[] } | null>;
 }
 
 async function pipelineSuccess(
@@ -148,6 +151,7 @@ async function pipelineSuccess(
   await hooks?.onPhaseStart?.("visual_qa");
   hooks?.onPhaseDetail?.("verifier", "No errors found");
   hooks?.onPhaseDetail?.("visual_qa", "✅ PASS");
+  expect(await hooks?.onFlowCheck?.(null)).toBeNull();
 
   return {
     text: "パイプラインが完了しました",
@@ -213,6 +217,7 @@ beforeEach(() => {
     errors: [],
   });
   m.getErrors.mockResolvedValue([]);
+  m.runFlowTest.mockResolvedValue({ ran: true, passed: true, results: [], failures: [], notes: [] });
   m.takeScreenshot.mockResolvedValue({
     success: true,
     detectedIssues: [],
@@ -256,6 +261,7 @@ describe("useChatStream — パイプライン成功時の生成後処理", () =
     const { result, onCompleteCalls } = await runGeneration();
 
     expect(m.runWithTriage).toHaveBeenCalledTimes(1);
+    expect(m.runFlowTest).not.toHaveBeenCalled();
     expect(m.initMCPClients).toHaveBeenCalledTimes(1);
     expect(m.getModel).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "openai", apiKey: "sk-test" }),
@@ -589,5 +595,36 @@ describe("useChatStream — 互換解決結果をパイプラインへ届ける"
       supportsTemperature: expect.any(Boolean),
       source: expect.any(String),
     });
+  });
+});
+
+describe("useChatStream — runtime flow gate wiring", () => {
+  it("runs the real executor with the gate criteria and maps the result", async () => {
+    const criteria = {
+      steps: [{ action: "click", target: "text=Save" }],
+      assertions: [{ label: "one row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+    };
+    m.runFlowTest.mockResolvedValue({
+      ran: true, passed: false, results: [], failures: ["one row"], notes: [],
+    });
+    m.runWithTriage.mockImplementation(async (_model, _messages, _buildTools, _signal, _simple, _lang, hooks?: Hooks) => {
+      hooks?.onPhaseDetail?.("coder", "Created files");
+      const gate = await hooks?.onFlowCheck?.(criteria);
+      return {
+        text: "done",
+        usage: { inputTokens: 1, outputTokens: 1 },
+        phases: ["coder"],
+        failedPhases: [],
+        qaVerdict: "not-run",
+        flowVerdict: gate?.passed ? "current" : "failed",
+        flowFailures: gate?.failures ?? [],
+        fileChangesApplied: true,
+      };
+    });
+
+    await runGeneration();
+
+    expect(m.runFlowTest).toHaveBeenCalledWith(criteria);
+    expect(botMessage().content).toContain("one row");
   });
 });

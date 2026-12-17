@@ -20,6 +20,7 @@ import { verifierPrompt } from "./system-prompts/verifier";
 import { visualQAPrompt } from "./system-prompts/visual-qa";
 import type { Phase, Usage } from "@deskspawn/ai-core";
 import type { PipelineTierLevel } from "../types";
+import { FlowTestInputSchema, type FlowAssertion, type FlowStep, type FlowTestInput } from "./tools";
 
 // ── Timeouts ──────────────────────────────────────────────────────────────────
 
@@ -94,14 +95,14 @@ const PHASE_CONFIGS: Record<Phase, { stepLimit: number; maxContinuations: number
   planner:   { stepLimit: 8,  maxContinuations: 0 },
   coder:     { stepLimit: 20, maxContinuations: 2 },
   verifier:  { stepLimit: 15, maxContinuations: 0 },
-  visual_qa: { stepLimit: 5,  maxContinuations: 0 },
+  visual_qa: { stepLimit: 8,  maxContinuations: 0 },
 };
 
 const PHASE_TOOLS: Record<Phase, string[]> = {
   planner:   ["read_file", "list_files"],
   coder:     ["read_file", "list_files", "apply_artifact", "get_errors"],
   verifier:  ["read_file", "get_errors", "apply_artifact", "take_screenshot"],
-  visual_qa: ["take_screenshot", "read_file"],
+  visual_qa: ["take_screenshot", "read_file", "run_flow_test"],
 };
 
 // ── Agent Tier Table ──────────────────────────────────────────────────────────
@@ -207,6 +208,7 @@ export interface PipelineHooks {
   onContinuation?: (phase: Phase, round: number, maxRounds: number) => void;
   onCheckpoint?: (phase: Phase, checkpointId: string) => void;
   onTriageResult?: (result: { level: number; reason: string }) => void;
+  onFlowCheck?: (criteria: FlowTestInput | null) => Promise<{ ran: boolean; passed: boolean; failures: string[] } | null>;
 }
 
 export interface PhaseRunResult {
@@ -217,7 +219,8 @@ export interface PhaseRunResult {
   hitLimit: boolean;
   stoppedReason: string;
   continuationCount: number;
-  plan?: string;
+  plan?: Record<string, unknown>;
+  flow?: { ran: boolean; passed: boolean; failures: string[] };
   /** エラーで停止した場合の失敗種別（成功時は undefined）。 */
   errorKind?: PhaseErrorKind;
   /**
@@ -238,7 +241,7 @@ function getSystemPrompt(phase: Phase, planContext?: string, simpleMode?: boolea
     case "planner": return plannerPrompt(simpleMode, language);
     case "coder": return coderPrompt(planContext, simpleMode, language, isDesktop);
     case "verifier": return verifierPrompt(simpleMode, language);
-    case "visual_qa": return visualQAPrompt(simpleMode, language);
+    case "visual_qa": return visualQAPrompt(simpleMode, language, planContext);
     default: return coderPrompt(planContext, simpleMode, language, isDesktop);
   }
 }
@@ -298,8 +301,52 @@ function formatPlanContext(plan: Record<string, unknown>): string {
       parts.push(`  [${type}] ${filePath} — ${purpose}`);
     }
   }
+  if (plan.acceptance) {
+    parts.push(`\nAcceptance criteria (runtime flow test):\n${JSON.stringify(plan.acceptance)}`);
+  }
 
   return parts.join("\n");
+}
+
+const FLOW_ACTIONS: readonly FlowStep['action'][] = ['click', 'type'];
+const FLOW_KINDS: readonly FlowAssertion['kind'][] = ['count', 'text-contains', 'sum', 'not-blank'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function extractAcceptance(plan: Record<string, unknown> | null): FlowTestInput | null {
+  if (!plan || !isRecord(plan.acceptance)) return null;
+  const acceptance = plan.acceptance;
+  if (!Array.isArray(acceptance.steps) || acceptance.steps.length === 0) return null;
+  if (!Array.isArray(acceptance.assertions) || acceptance.assertions.length === 0) return null;
+
+  const steps: FlowStep[] = [];
+  for (const raw of acceptance.steps) {
+    if (!isRecord(raw)) return null;
+    if (!FLOW_ACTIONS.includes(raw.action as FlowStep['action'])) return null;
+    if (typeof raw.target !== 'string' || !raw.target) return null;
+    if (raw.value !== undefined && typeof raw.value !== 'string') return null;
+    const step: FlowStep = { action: raw.action as FlowStep['action'], target: raw.target };
+    if (typeof raw.value === 'string') step.value = raw.value;
+    steps.push(step);
+  }
+
+  const assertions: FlowAssertion[] = [];
+  for (const raw of acceptance.assertions) {
+    if (!isRecord(raw)) return null;
+    if (typeof raw.label !== 'string' || !raw.label) return null;
+    if (!FLOW_KINDS.includes(raw.kind as FlowAssertion['kind'])) return null;
+    const assertion: FlowAssertion = { label: raw.label, kind: raw.kind as FlowAssertion['kind'] };
+    if (typeof raw.selector === 'string') assertion.selector = raw.selector;
+    if (typeof raw.expected === 'string' || typeof raw.expected === 'number') {
+      assertion.expected = raw.expected;
+    }
+    assertions.push(assertion);
+  }
+
+  const parsed = FlowTestInputSchema.safeParse({ steps, assertions });
+  return parsed.success ? parsed.data : null;
 }
 
 // ── Phase Runner ──────────────────────────────────────────────────────────────
@@ -316,6 +363,11 @@ function didApplyArtifactSucceed(output: unknown): boolean {
   return Array.isArray(result.filesChanged) && result.filesChanged.length > 0;
 }
 
+function didFlowRun(output: unknown): output is { ran: boolean; passed?: unknown; failures?: unknown } {
+  if (!output || typeof output !== "object") return false;
+  return typeof (output as { ran?: unknown }).ran === "boolean";
+}
+
 function makeStepCallback(
   phase: Phase,
   stepManager: StepManager,
@@ -323,6 +375,7 @@ function makeStepCallback(
   collected: {
     toolCalls: Array<{ toolName: string; args: Record<string, unknown> }>;
     appliedChanges: boolean;
+    flow?: { ran: boolean; passed: boolean; failures: string[] };
   },
 ) {
   return (event: any) => {
@@ -342,6 +395,15 @@ function makeStepCallback(
     for (const tr of toolResults) {
       if (tr?.toolName === "apply_artifact" && didApplyArtifactSucceed(tr.output)) {
         collected.appliedChanges = true;
+      }
+      if (tr?.toolName === "run_flow_test" && didFlowRun(tr.output) && tr.output.ran === true) {
+        collected.flow = {
+          ran: true,
+          passed: tr.output.passed === true,
+          failures: Array.isArray(tr.output.failures)
+            ? tr.output.failures.filter((f: unknown): f is string => typeof f === 'string')
+            : [],
+        };
       }
     }
 
@@ -380,6 +442,7 @@ export async function runPhase(
   const collected = {
     toolCalls: [] as Array<{ toolName: string; args: Record<string, unknown> }>,
     appliedChanges: false,
+    flow: undefined as { ran: boolean; passed: boolean; failures: string[] } | undefined,
   };
   const onStepFinish = makeStepCallback(phase, stepManager, hooks, collected);
 
@@ -456,12 +519,9 @@ export async function runPhase(
       }
     }
 
-    let plan: string | undefined;
+    let plan: Record<string, unknown> | undefined;
     if (phase === "planner") {
-      const parsedPlan = extractPlan(allResultText);
-      if (parsedPlan) {
-        plan = formatPlanContext(parsedPlan);
-      }
+      plan = extractPlan(allResultText) ?? undefined;
     }
 
     return {
@@ -473,6 +533,7 @@ export async function runPhase(
       stoppedReason,
       continuationCount: stepManager.continuationCount,
       plan,
+      flow: collected.flow,
       appliedChanges: collected.appliedChanges,
     };
   } catch (error: any) {
@@ -527,6 +588,7 @@ export async function runPhase(
       stoppedReason: "error",
       continuationCount: 0,
       errorKind,
+      flow: collected.flow,
       appliedChanges: collected.appliedChanges,
     };
   }
@@ -735,6 +797,7 @@ export async function runPipelineForLevel(
   // phaseQueue を使って動的に修正ラウンドを追加できるようにする
   const phaseQueue: Phase[] = [...phases];
   let planContext: string | undefined;
+  let plannerPlan: Record<string, unknown> | null = null;
   let accumulatedText = "";
   const totalUsage: Usage = { inputTokens: 0, outputTokens: 0 };
   let fixRound = 0;
@@ -751,6 +814,8 @@ export async function runPipelineForLevel(
   let executionIndex = 0;
   let lastFileChangeIndex = -1;
   let lastVisualQaIndex = -1;
+  let lastFlowIndex = -1;
+  let lastFlow: { ran: boolean; passed: boolean; failures: string[] } | null = null;
   let interruptedBy: 'timeout' | 'aborted' | 'error' | undefined;
 
   while (phaseQueue.length > 0) {
@@ -804,6 +869,10 @@ export async function runPipelineForLevel(
     if (result.appliedChanges) {
       lastFileChangeIndex = currentIndex;
     }
+    if (result.flow) {
+      lastFlow = result.flow;
+      lastFlowIndex = currentIndex;
+    }
     // タイムアウト等で stoppedReason === "error" になった visual_qa は
     // 判定を返していないため記録しない（空テキストも判定とみなさない）。
     if (phase === "visual_qa" && result.stoppedReason !== "error" && result.text.trim().length > 0) {
@@ -822,7 +891,8 @@ export async function runPipelineForLevel(
     }
 
     if (phase === "planner" && result.plan) {
-      planContext = result.plan;
+      plannerPlan = result.plan;
+      planContext = formatPlanContext(result.plan);
     }
 
     if (result.text && (phase === "coder" || phase === "visual_qa")) {
@@ -918,6 +988,10 @@ export async function runPipelineForLevel(
 
     executedPhases.push(phase);
     const refreshIndex = executionIndex;
+    if (refreshResult.flow) {
+      lastFlow = refreshResult.flow;
+      lastFlowIndex = refreshIndex;
+    }
     if (refreshResult.stoppedReason !== "error" && refreshResult.text.trim().length > 0) {
       lastVisualQaIndex = refreshIndex;
     }
@@ -945,16 +1019,43 @@ export async function runPipelineForLevel(
     qaVerdict = lastVisualQaIndex > lastFileChangeIndex ? "current" : "stale";
   }
 
+  let flowVerdict: FlowVerdict = 'not-run';
+  let flowFailures: string[] = [];
+  if (lastFlow) {
+    if (lastFlowIndex > lastFileChangeIndex) {
+      if (lastFlow.passed) {
+        flowVerdict = 'current';
+      } else {
+        flowVerdict = 'failed';
+        flowFailures = lastFlow.failures;
+      }
+    } else {
+      flowVerdict = 'stale';
+      if (!lastFlow.passed) flowFailures = lastFlow.failures;
+    }
+  } else if (interruptedBy === undefined) {
+    let hookResult: { ran: boolean; passed: boolean; failures: string[] } | null;
+    try {
+      hookResult = (await hooks?.onFlowCheck?.(extractAcceptance(plannerPlan))) ?? null;
+    } catch {
+      hookResult = null;
+    }
+    if (hookResult?.ran && hookResult.passed) {
+      flowVerdict = 'current';
+    } else if (hookResult?.ran && !hookResult.passed) {
+      flowVerdict = 'failed';
+      flowFailures = hookResult.failures;
+    }
+  }
+
   return {
     text: accumulatedText,
     usage: totalUsage,
     phases: executedPhases,
     failedPhases,
     qaVerdict,
-    // The runtime flow gate lands in a follow-up change. Until then an absent
-    // gate is reported as 'not-run', never as a pass.
-    flowVerdict: 'not-run',
-    flowFailures: [],
+    flowVerdict,
+    flowFailures,
     interruptedBy,
     fileChangesApplied: lastFileChangeIndex !== -1,
   };

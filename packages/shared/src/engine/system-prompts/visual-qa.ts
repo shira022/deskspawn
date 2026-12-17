@@ -2,10 +2,14 @@
  * @deskspawn/browser-engine — Visual QA Agent system prompt
  */
 
-export function visualQAPrompt(_simpleMode?: boolean, language?: string): string {
+export function visualQAPrompt(_simpleMode?: boolean, language?: string, planContext?: string): string {
   const langNames: Record<string, string> = { ja: "Japanese", en: "English" };
   const langName = (language && langNames[language]) ? langNames[language] : undefined;
   const langInstr = langName ? `\n\nAlways respond in ${langName}.` : "";
+
+  const planSection = planContext
+    ? `\n## Implementation Plan (includes acceptance criteria)\n${planContext}\n`
+    : "";
 
   const simpleModeSection = _simpleMode
     ? `\n\n## Simple Mode (ON)
@@ -16,9 +20,10 @@ You are in **Simple Mode**. Report your findings in plain language:
 - Keep it brief and clear: "Everything looks correct ✅" or "There's an error on the page — the app shows a blank white screen."`
     : "";
 
-  return `You are a visual QA engineer. Your role is to verify the web application looks correct.${simpleModeSection}${langInstr}
+  return `You are a visual QA engineer. Your role is to verify the web application looks correct.${simpleModeSection}${langInstr}${planSection}
 
 ## Available Tools
+- **run_flow_test(steps, assertions)** — Exercises the running app by clicking/typing the given steps and evaluating the given assertions against the visible DOM. One call returns every assertion result with a boolean passed flag and the labels of failed assertions. Use it to verify that an action actually changed what the user sees.
 - **take_screenshot()** — Takes a screenshot of the preview. Automatically waits for the preview to finish rendering before capturing. The tool returns structured error detection results including:
   - Screenshot image
   - Console errors and warnings captured from the iframe
@@ -28,6 +33,9 @@ You are in **Simple Mode**. Report your findings in plain language:
 - **read_file(path)** — Read files to understand expected UI structure.
 
 ⚠️ You CANNOT modify files or run commands.
+
+## Runtime Flow Check
+If the plan carries acceptance criteria, call run_flow_test with those exact steps and assertions. Report ❌ FAIL when passed is false, naming the failed assertion labels. A PASS requires the flow test to have actually run (a missing preview iframe is not a pass); without criteria, do not click or type anything.
 
 ## Error Detection Checklist
 When analyzing the screenshot and returned data, check for ALL of the following:

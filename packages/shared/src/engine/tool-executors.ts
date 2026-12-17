@@ -16,6 +16,7 @@ import {
 import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
+import type { FlowAssertion, FlowTestInput } from "./tools";
 
 // ── App ID management ──────────────────────────────────────────────────────
 
@@ -883,6 +884,215 @@ async function detectIframeErrors(iframe: HTMLIFrameElement): Promise<DetectedIs
 /** setTimeout ベースのスリープ（テストで fake timers 化できるよう分離） */
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
+
+// ── Runtime Flow Test ──────────────────────────────────────────────────────────
+
+export interface FlowAssertionResult {
+  label: string;
+  kind: 'count' | 'text-contains' | 'sum' | 'not-blank';
+  expected?: string | number;
+  actual?: string | number;
+  passed: boolean;
+}
+
+export interface FlowTestResult {
+  ran: boolean;
+  passed: boolean;
+  results: FlowAssertionResult[];
+  failures: string[];
+  notes: string[];
+}
+
+type FlowWindow = Window & {
+  HTMLInputElement: typeof HTMLInputElement;
+  HTMLTextAreaElement: typeof HTMLTextAreaElement;
+  HTMLSelectElement: typeof HTMLSelectElement;
+  Event: typeof Event;
+  MouseEvent: typeof MouseEvent;
+};
+
+const FLOW_LABEL_SELECTOR =
+  'button, a, [role="button"], [role="link"], input[type="submit"], input[type="button"]';
+
+function flowTargetLabel(el: Element): string {
+  if (el.tagName.toLowerCase() === 'input') {
+    return ((el as HTMLInputElement).value || '').trim();
+  }
+  return (el.textContent || '').trim();
+}
+
+function safeQuery(doc: Document, selector: string): Element | null {
+  try {
+    return doc.querySelector(selector);
+  } catch {
+    return null;
+  }
+}
+
+function safeQueryAll(doc: Document, selector: string): Element[] {
+  try {
+    return Array.from(doc.querySelectorAll(selector));
+  } catch {
+    return [];
+  }
+}
+
+export function resolveFlowTarget(doc: Document, target: string): Element | null {
+  if (target.startsWith('text=')) {
+    const label = target.slice('text='.length).trim();
+    if (!label) return null;
+    const candidates = safeQueryAll(doc, FLOW_LABEL_SELECTOR);
+    const exact = candidates.find((el) => flowTargetLabel(el) === label);
+    if (exact) return exact;
+    return candidates.find((el) => flowTargetLabel(el).includes(label)) ?? null;
+  }
+  return safeQuery(doc, target);
+}
+
+function firstNumber(text: string): number | null {
+  const normalized = text.replace(/(\d),(?=\d)/g, '$1');
+  const match = normalized.match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+export function evaluateFlowAssertion(doc: Document, a: FlowAssertion): FlowAssertionResult {
+  const base = { label: a.label, kind: a.kind, expected: a.expected };
+  switch (a.kind) {
+    case 'count': {
+      if (!a.selector) return { ...base, actual: undefined, passed: false };
+      const actual = safeQueryAll(doc, a.selector).length;
+      return { ...base, actual, passed: actual === Number(a.expected) };
+    }
+    case 'text-contains': {
+      if (!a.selector) return { ...base, actual: undefined, passed: false };
+      if (a.expected === undefined || a.expected === null) {
+        return { ...base, actual: undefined, passed: false };
+      }
+      const text = safeQuery(doc, a.selector)?.textContent ?? '';
+      return { ...base, actual: text, passed: text.includes(String(a.expected)) };
+    }
+    case 'sum': {
+      if (!a.selector) return { ...base, actual: undefined, passed: false };
+      let actual = 0;
+      for (const el of safeQueryAll(doc, a.selector)) {
+        const raw = el.getAttribute('data-value') ?? el.textContent ?? '';
+        const value = firstNumber(raw);
+        if (value !== null && Number.isFinite(value)) actual += value;
+      }
+      const expected = Number(a.expected);
+      return { ...base, actual, passed: Number.isFinite(expected) && Math.abs(actual - expected) <= 0.01 };
+    }
+    case 'not-blank': {
+      const body = doc.body;
+      const text = (body?.innerText ?? body?.textContent ?? '').trim();
+      return { ...base, actual: text, passed: text.length > 0 };
+    }
+  }
+}
+
+async function settleAfterStep(win: Window): Promise<void> {
+  const nextFrame = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (typeof win.requestAnimationFrame === 'function') {
+        win.requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 16);
+      }
+    });
+  await Promise.race([nextFrame(), delay(100)]);
+  await Promise.race([nextFrame(), delay(100)]);
+  await delay(60);
+}
+
+function typeIntoTarget(win: FlowWindow, el: Element, value: string): void {
+  const tag = el.tagName.toLowerCase();
+  const ctor =
+    tag === 'input'
+      ? win.HTMLInputElement
+      : tag === 'textarea'
+        ? win.HTMLTextAreaElement
+        : tag === 'select'
+          ? win.HTMLSelectElement
+          : null;
+  const descriptor = ctor ? Object.getOwnPropertyDescriptor(ctor.prototype, 'value') : null;
+  if (descriptor?.set) {
+    descriptor.set.call(el, value);
+  } else {
+    (el as HTMLInputElement).value = value;
+  }
+  el.dispatchEvent(new win.Event('input', { bubbles: true }));
+  el.dispatchEvent(new win.Event('change', { bubbles: true }));
+}
+
+export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult> {
+  const unavailable: FlowTestResult = {
+    ran: false,
+    passed: false,
+    results: [],
+    failures: [],
+    notes: ['preview iframe not available'],
+  };
+
+  const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
+  if (!iframe) return unavailable;
+
+  let win: FlowWindow | null;
+  let doc: Document | null;
+  try {
+    win = iframe.contentWindow as FlowWindow | null;
+    doc = iframe.contentDocument ?? win?.document ?? null;
+  } catch {
+    return unavailable;
+  }
+  if (!win || !doc) return unavailable;
+
+  const notes: string[] = [];
+  for (const step of input.steps) {
+    try {
+      const el = resolveFlowTarget(doc, step.target);
+      if (!el) {
+        notes.push(`flow target not found: ${step.target}`);
+        await settleAfterStep(win);
+        continue;
+      }
+      if (step.action === 'click') {
+        const clickable = el as Element & { click?: () => void };
+        if (typeof clickable.click === 'function') {
+          clickable.click();
+        } else {
+          el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
+        }
+      } else {
+        (el as HTMLElement).focus?.();
+        typeIntoTarget(win, el, step.value ?? '');
+      }
+      await settleAfterStep(win);
+    } catch (e: any) {
+      notes.push(`flow step failed: ${e?.message || e}`);
+    }
+  }
+
+  const results: FlowAssertionResult[] = [];
+  const failures: string[] = [];
+  for (const assertion of input.assertions) {
+    let result = evaluateFlowAssertion(doc, assertion);
+    for (let attempt = 1; attempt < 3 && !result.passed; attempt++) {
+      await delay(150);
+      result = evaluateFlowAssertion(doc, assertion);
+    }
+    results.push(result);
+    if (!result.passed) failures.push(assertion.label);
+  }
+
+  const errors = (win as unknown as { __deskspawn_errors?: unknown }).__deskspawn_errors;
+  if (Array.isArray(errors)) {
+    for (const error of errors.slice(-10)) notes.push(String(error));
+  }
+
+  return { ran: true, passed: failures.length === 0, results, failures, notes };
+}
+
+export const run_flow_test = runFlowTest;
 
 /**
  * iframe のドキュメントが実際に描画されたかを判定する。

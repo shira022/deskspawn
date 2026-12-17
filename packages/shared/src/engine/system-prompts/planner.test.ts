@@ -72,4 +72,12 @@ describe("plannerPrompt", () => {
     const result = plannerPrompt();
     expect(result).toContain("CANNOT modify files");
   });
+
+  it("includes an acceptance block with data-testid selectors", () => {
+    const result = plannerPrompt();
+    expect(result).toContain("acceptance");
+    expect(result).toContain("data-testid");
+    expect(result).toContain("text-contains");
+    expect(result).toContain("destructive actions such as delete, clear, reset, or remove");
+  });
 });
