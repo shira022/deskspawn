@@ -1,0 +1,4 @@
+# Cloudflare Pages project for the DeskSpawn marketing site.
+name = "deskspawn"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-01"

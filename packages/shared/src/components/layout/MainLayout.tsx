@@ -3,6 +3,7 @@ import { useTranslation, Trans } from "react-i18next";
 import { useAppStore } from "../../store/useAppStore";
 import { ChatPanel } from "../chat/ChatPanel";
 import { PreviewPanel } from "../preview/PreviewPanel";
+import { DbPanel } from "../db/DbPanel";
 import { FileTreePanel } from "../file-tree/FileTreePanel";
 import { NewAppDialog } from "../app/NewAppDialog";
 import { AppSwitcher } from "../app/AppSwitcher";
@@ -31,6 +32,7 @@ import {
   Plus,
   Sun,
   Moon,
+  Database,
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Tooltip } from "../ui/tooltip";
@@ -113,6 +115,7 @@ export function MainLayout() {
   const [showNewApp, setShowNewApp] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showAiConfig, setShowAiConfig] = useState(false);
+  const [rightPane, setRightPane] = useState<"preview" | "db">("preview");
 
   const settings = useAppStore((s) => s.settings);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
@@ -506,6 +509,24 @@ export function MainLayout() {
             )}
           </div>
 
+          {/* DB inspector toggle — desktop only (the browser has no app.db) */}
+          {isDesktopEnv() && (
+            <Tooltip content={rightPane === "db" ? t('db.showPreview') : t('db.toggle')}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                data-testid="db-toggle"
+                aria-pressed={rightPane === "db"}
+                onClick={() =>
+                  setRightPane(rightPane === "db" ? "preview" : "db")
+                }
+              >
+                <Database className="h-3.5 w-3.5" />
+              </Button>
+            </Tooltip>
+          )}
+
           {/* Dark mode toggle */}
           <Tooltip content={resolvedTheme === "dark" ? t('common.switchToLight') : t('common.switchToDark')}>
             <Button
@@ -571,7 +592,7 @@ export function MainLayout() {
           )}
           {!previewMaximized && <ResizableHandle />}
           <ResizablePanel defaultSize={45} minSize={25}>
-            <PreviewPanel />
+            {isDesktopEnv() && rightPane === "db" ? <DbPanel /> : <PreviewPanel />}
           </ResizablePanel>
         </ResizablePanelGroup>
 

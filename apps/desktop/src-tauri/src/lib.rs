@@ -204,6 +204,12 @@ pub fn run() {
             commands::apps::save_chat_messages,
             commands::apps::export_app_zip,
             commands::apps::import_app_zip,
+            // DB inspector commands (generated app SQLite)
+            commands::db_viewer::get_app_db_schema,
+            commands::db_viewer::get_app_db_rows,
+            commands::db_viewer::update_app_db_cell,
+            commands::db_viewer::delete_app_db_row,
+            commands::db_viewer::run_app_db_sql,
             // Environment check commands
             commands::env_check::check_winget,
             commands::env_check::open_url,

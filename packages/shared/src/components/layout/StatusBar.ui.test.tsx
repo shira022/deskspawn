@@ -1,6 +1,16 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { StatusBar } from "./StatusBar";
+import { SITE_URL, REPO_URL } from "../../lib/external-links";
+
+const openExternalMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../../lib/external-links", () => ({
+  openExternal: (...args: unknown[]) => openExternalMock(...args),
+  SITE_URL: "https://deskspawn.pages.dev",
+  REPO_URL: "https://github.com/shira022/deskspawn",
+  STORE_URL: "https://apps.microsoft.com/detail/9ntl90c2lxm1",
+}));
 
 // Mock react-i18next
 vi.mock("react-i18next", () => ({
@@ -9,6 +19,8 @@ vi.mock("react-i18next", () => ({
       const translations: Record<string, string> = {
         "statusBar.sidecarConnected": "Sidecar ✓",
         "statusBar.sidecarOffline": "Sidecar offline",
+        "statusBar.openSite": "Open official website",
+        "statusBar.openRepo": "Open GitHub repository",
         "chat.usageTokens": "tokens",
         "chat.totalTokensAndCost": "Total tokens and estimated cost",
       };
@@ -53,6 +65,7 @@ vi.mock("lucide-react", () => {
     AlertCircle: createIcon("alert-circle"),
     Wifi: createIcon("wifi"),
     Monitor: createIcon("monitor"),
+    Globe: createIcon("globe"),
   };
 });
 
@@ -69,6 +82,7 @@ describe("StatusBar", () => {
     delete (window as unknown as { __DESKSPAWN_SIDECAR_PORT__?: number })
       .__DESKSPAWN_SIDECAR_PORT__;
     invokeMock.mockReset();
+    openExternalMock.mockReset();
     mockStore.messages = [];
   });
 
@@ -150,5 +164,33 @@ describe("StatusBar", () => {
     ];
     render(<StatusBar />);
     expect(screen.queryByText("$1.0000")).not.toBeInTheDocument();
+  });
+
+  it("renders both external link buttons with accessible names", () => {
+    render(<StatusBar />);
+    expect(
+      screen.getByRole("button", { name: "Open official website" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open GitHub repository" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the official website when its button is clicked", () => {
+    render(<StatusBar />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open official website" }),
+    );
+    expect(openExternalMock).toHaveBeenCalledTimes(1);
+    expect(openExternalMock).toHaveBeenCalledWith(SITE_URL);
+  });
+
+  it("opens the GitHub repository when its button is clicked", () => {
+    render(<StatusBar />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open GitHub repository" }),
+    );
+    expect(openExternalMock).toHaveBeenCalledTimes(1);
+    expect(openExternalMock).toHaveBeenCalledWith(REPO_URL);
   });
 });
