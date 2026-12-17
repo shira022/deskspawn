@@ -155,6 +155,8 @@ async function pipelineSuccess(
     phases: ["planner", "coder", "verifier", "visual_qa"],
     failedPhases: [],
     qaVerdict: "current",
+    flowVerdict: "current",
+    flowFailures: [],
     fileChangesApplied: true,
   };
 }
@@ -367,8 +369,12 @@ describe("useChatStream — ツール実行の成否を stepLogs に記録する
     expect(bot.stepLogs?.[4].result).toContain("capture failed");
     expect(bot.stepLogs?.[2].result).toContain("❌ write failed");
 
-    // ツール失敗はサマリでは「ツールエラー件数」として扱われる
-    expect(bot.content).toContain("5 件のツールエラー");
+    // Tool failures are reported by name in the summary
+    expect(bot.content).toContain("生成中に次のツールでエラーが発生しました");
+    for (const tool of ["read_file", "list_files", "apply_artifact", "get_errors", "take_screenshot"]) {
+      expect(bot.content).toContain(tool);
+    }
+    expect(bot.content).not.toContain("5 件のツールエラー");
     expect(useAppStore.getState().agentStatus).toBe("complete");
     expect(onCompleteCalls).toBe(1);
   });
@@ -392,7 +398,8 @@ describe("useChatStream — ツール実行の成否を stepLogs に記録する
       filesChanged: [],
       errors: ["schema mismatch"],
     });
-    expect(bot.content).toContain("2 件のツールエラー");
+    expect(bot.content).toContain("apply_artifact, take_screenshot");
+    expect(bot.content).not.toContain("2 件のツールエラー");
   });
 
   it("take_screenshot の検出 Issue 数をサマリ行と detail の両方に残す", async () => {
@@ -457,6 +464,8 @@ describe("useChatStream — 失敗・中断の扱い", () => {
       phases: [],
       failedPhases: [],
       qaVerdict: "not-run",
+      flowVerdict: "not-run",
+      flowFailures: [],
       fileChangesApplied: false,
     });
 
