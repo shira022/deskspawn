@@ -144,7 +144,7 @@ const FlowAssertionSchema = z.object({
   expected: z.union([z.string(), z.number()]).optional(),
 });
 
-const FlowTestInputSchema = z.object({
+export const FlowTestInputSchema = z.object({
   steps: z.array(FlowStepSchema).min(1).max(10),
   assertions: z.array(FlowAssertionSchema).min(1).max(10),
 });

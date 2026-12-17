@@ -20,7 +20,7 @@ import { verifierPrompt } from "./system-prompts/verifier";
 import { visualQAPrompt } from "./system-prompts/visual-qa";
 import type { Phase, Usage } from "@deskspawn/ai-core";
 import type { PipelineTierLevel } from "../types";
-import type { FlowAssertion, FlowStep, FlowTestInput } from "./tools";
+import { FlowTestInputSchema, type FlowAssertion, type FlowStep, type FlowTestInput } from "./tools";
 
 // ── Timeouts ──────────────────────────────────────────────────────────────────
 
@@ -345,7 +345,8 @@ export function extractAcceptance(plan: Record<string, unknown> | null): FlowTes
     assertions.push(assertion);
   }
 
-  return { steps, assertions };
+  const parsed = FlowTestInputSchema.safeParse({ steps, assertions });
+  return parsed.success ? parsed.data : null;
 }
 
 // ── Phase Runner ──────────────────────────────────────────────────────────────
@@ -395,7 +396,7 @@ function makeStepCallback(
       if (tr?.toolName === "apply_artifact" && didApplyArtifactSucceed(tr.output)) {
         collected.appliedChanges = true;
       }
-      if (tr?.toolName === "run_flow_test" && didFlowRun(tr.output)) {
+      if (tr?.toolName === "run_flow_test" && didFlowRun(tr.output) && tr.output.ran === true) {
         collected.flow = {
           ran: true,
           passed: tr.output.passed === true,
@@ -1032,7 +1033,7 @@ export async function runPipelineForLevel(
       flowVerdict = 'stale';
       if (!lastFlow.passed) flowFailures = lastFlow.failures;
     }
-  } else {
+  } else if (interruptedBy === undefined) {
     let hookResult: { ran: boolean; passed: boolean; failures: string[] } | null;
     try {
       hookResult = (await hooks?.onFlowCheck?.(extractAcceptance(plannerPlan))) ?? null;

@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("ai", () => ({
   generateText: vi.fn(),
+  tool: vi.fn((definition: unknown) => definition),
 }));
 
 vi.mock("./step-limits", () => ({
@@ -1500,6 +1501,17 @@ describe("extractAcceptance", () => {
       acceptance: { ...valid, assertions: [{ label: 1, kind: "count", selector: "p" }] },
     })).toBeNull();
   });
+
+  it("rejects acceptance that exceeds the tool schema step or assertion bounds", () => {
+    const manySteps = Array.from({ length: 11 }, (_, i) => ({
+      action: "click", target: `button[data-i='${i}']`,
+    }));
+    const manyAssertions = Array.from({ length: 11 }, (_, i) => ({
+      label: `row ${i}`, kind: "count", selector: "[data-testid='row']", expected: i,
+    }));
+    expect(extractAcceptance({ acceptance: { ...valid, steps: manySteps } })).toBeNull();
+    expect(extractAcceptance({ acceptance: { ...valid, assertions: manyAssertions } })).toBeNull();
+  });
 });
 
 describe("runPipelineForLevel: flowVerdict", () => {
@@ -1553,6 +1565,24 @@ describe("runPipelineForLevel: flowVerdict", () => {
     }
   });
 
+  it("reports 'not-run' when a phase tool output says the flow did not run", async () => {
+    mockTextWithTools("Plan");
+    mockTextWithTools("Code", [{ toolName: "apply_artifact", args: { id: "a" } }]);
+    mockTextWithTools("Verified");
+    mockTextWithTools("Degraded preview", [{
+      toolName: "run_flow_test", args: {},
+      output: { ran: false, passed: false, failures: [] },
+    }]);
+
+    const result = await runWithTriage(
+      mockModel, makeMessages("Build a new app"), buildTools, controller.signal,
+      undefined, undefined, undefined, undefined, undefined, 4,
+    );
+
+    expect(result.flowVerdict).toBe("not-run");
+    expect(result.flowFailures).toEqual([]);
+  });
+
   it("passes acceptance extracted from the planner plan to the gate hook", async () => {
     const acceptance = {
       steps: [{ action: "click", target: "text=Add" }],
@@ -1569,6 +1599,27 @@ describe("runPipelineForLevel: flowVerdict", () => {
     );
 
     expect(onFlowCheck).toHaveBeenCalledWith(acceptance);
+  });
+
+  it("reports 'not-run' with no criteria when the planner plan exceeds the flow bounds", async () => {
+    const acceptance = {
+      steps: Array.from({ length: 11 }, (_, i) => ({
+        action: "click", target: `button[data-i='${i}']`,
+      })),
+      assertions: [{ label: "row exists", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+    };
+    mockTextWithTools(`\`\`\`plan\n${JSON.stringify({ tasks: [], summary: "plan", acceptance })}\n\`\`\``);
+    mockTextWithTools("Code");
+    mockTextWithTools("Verified");
+    const onFlowCheck = vi.fn().mockResolvedValue(null);
+
+    const result = await runWithTriage(
+      mockModel, makeMessages("Build a feature"), buildTools, controller.signal,
+      undefined, undefined, { onFlowCheck }, undefined, undefined, 3,
+    );
+
+    expect(onFlowCheck).toHaveBeenCalledWith(null);
+    expect(result.flowVerdict).toBe("not-run");
   });
 
   it("uses a phase flow run after the last file change as 'current'", async () => {
@@ -1628,5 +1679,23 @@ describe("runPipelineForLevel: flowVerdict", () => {
 
     expect(result.flowVerdict).toBe("stale");
     expect(result.flowFailures).toEqual([]);
+  });
+
+  it("does not run the gate hook after a user stop", async () => {
+    mockTextWithTools(`\`\`\`plan\n${JSON.stringify({ tasks: [], summary: "plan", acceptance: {
+      steps: [{ action: "click", target: "text=Add" }],
+      assertions: [{ label: "row exists", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+    } })}\n\`\`\``);
+    vi.mocked(generateText).mockRejectedValueOnce(makeAbortError());
+    const onFlowCheck = vi.fn().mockResolvedValue({ ran: true, passed: true, failures: [] });
+
+    const result = await runWithTriage(
+      mockModel, makeMessages("Build a feature"), buildTools, controller.signal,
+      undefined, undefined, { onFlowCheck }, undefined, undefined, 3,
+    );
+
+    expect(result.interruptedBy).toBe("aborted");
+    expect(result.flowVerdict).toBe("not-run");
+    expect(onFlowCheck).not.toHaveBeenCalled();
   });
 });

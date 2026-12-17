@@ -940,6 +940,7 @@ function safeQueryAll(doc: Document, selector: string): Element[] {
 export function resolveFlowTarget(doc: Document, target: string): Element | null {
   if (target.startsWith('text=')) {
     const label = target.slice('text='.length).trim();
+    if (!label) return null;
     const candidates = safeQueryAll(doc, FLOW_LABEL_SELECTOR);
     const exact = candidates.find((el) => flowTargetLabel(el) === label);
     if (exact) return exact;
@@ -949,7 +950,8 @@ export function resolveFlowTarget(doc: Document, target: string): Element | null
 }
 
 function firstNumber(text: string): number | null {
-  const match = text.match(/-?\d+(?:\.\d+)?/);
+  const normalized = text.replace(/(\d),(?=\d)/g, '$1');
+  const match = normalized.match(/-?\d+(?:\.\d+)?/);
   return match ? Number(match[0]) : null;
 }
 
@@ -963,6 +965,9 @@ export function evaluateFlowAssertion(doc: Document, a: FlowAssertion): FlowAsse
     }
     case 'text-contains': {
       if (!a.selector) return { ...base, actual: undefined, passed: false };
+      if (a.expected === undefined || a.expected === null) {
+        return { ...base, actual: undefined, passed: false };
+      }
       const text = safeQuery(doc, a.selector)?.textContent ?? '';
       return { ...base, actual: text, passed: text.includes(String(a.expected)) };
     }
@@ -994,8 +999,8 @@ async function settleAfterStep(win: Window): Promise<void> {
         setTimeout(resolve, 16);
       }
     });
-  await nextFrame();
-  await nextFrame();
+  await Promise.race([nextFrame(), delay(100)]);
+  await Promise.race([nextFrame(), delay(100)]);
   await delay(60);
 }
 

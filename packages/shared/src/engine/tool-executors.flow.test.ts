@@ -61,6 +61,11 @@ describe("resolveFlowTarget", () => {
     expect(resolveFlowTarget(document, "[data-testid='total']")?.textContent).toContain("19.5");
     expect(resolveFlowTarget(document, "[")).toBeNull();
   });
+
+  it("resolves an empty text= label to no target", () => {
+    expect(resolveFlowTarget(document, "text=")).toBeNull();
+    expect(resolveFlowTarget(document, "text=   ")).toBeNull();
+  });
 });
 
 describe("evaluateFlowAssertion", () => {
@@ -123,6 +128,30 @@ describe("evaluateFlowAssertion", () => {
     }));
     expect(result.passed).toBe(false);
   });
+
+  it("text-contains fails closed when expected is undefined or null", () => {
+    document.body.innerHTML = '<p data-testid="status">value is undefined</p>';
+    const missing = evaluateFlowAssertion(document, assertion({
+      label: "missing expected", kind: "text-contains", selector: "[data-testid='status']",
+      expected: undefined,
+    }));
+    expect(missing.passed).toBe(false);
+
+    const nullish = evaluateFlowAssertion(document, assertion({
+      label: "null expected", kind: "text-contains", selector: "[data-testid='status']",
+      expected: null as unknown as string,
+    }));
+    expect(nullish.passed).toBe(false);
+  });
+
+  it("sum strips thousands separators before parsing numbers", () => {
+    document.body.innerHTML = '<span data-testid="amount">1,200 USD</span>';
+    const result = evaluateFlowAssertion(document, assertion({
+      label: "sum with separators", kind: "sum", selector: "[data-testid='amount']", expected: 1200,
+    }));
+    expect(result.actual).toBe(1200);
+    expect(result.passed).toBe(true);
+  });
 });
 
 describe("runFlowTest", () => {
@@ -163,5 +192,52 @@ describe("runFlowTest", () => {
     expect(result.results).toHaveLength(1);
     expect(result.notes).toContain("flow target not found: text=Save entry");
     expect(result.notes).toContain("boom");
+  });
+
+  it("does not click any button for an empty text= label", async () => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "preview-iframe";
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<button id="danger">Delete everything</button>';
+    const clickSpy = vi.fn();
+    doc.getElementById("danger")!.addEventListener("click", clickSpy);
+
+    await runFlowTest({
+      steps: [{ action: "click", target: "text=" }],
+      assertions: [{ label: "has button", kind: "count", selector: "#danger", expected: 1 }],
+    });
+
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
+
+  it("settles even when the preview window never fires animation frames", async () => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "preview-iframe";
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<button id="add">Add</button>';
+    Object.defineProperty(iframe.contentWindow!, "requestAnimationFrame", {
+      configurable: true,
+      value: vi.fn(() => 0),
+    });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const guard = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("settle wait did not terminate")), 2000);
+    });
+    try {
+      const result = await Promise.race([
+        runFlowTest({
+          steps: [{ action: "click", target: "#add" }],
+          assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
+        }),
+        guard,
+      ]);
+      expect(result.ran).toBe(true);
+      expect(result.passed).toBe(true);
+    } finally {
+      clearTimeout(timer);
+    }
   });
 });
