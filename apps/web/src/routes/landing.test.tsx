@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 /**
- * ランディングページ（apps/web の / ルート）の描画テスト。
+ * Rendering tests for the static marketing landing page (apps/web /).
  *
- * i18n はキーをそのまま返すモックにして、DOM 構造・テーマ切替・言語切替が
- * 実際に動くことを検証する。実ネットワークは使わない。
+ * i18n is mocked to return the key verbatim so the DOM structure, theme toggle
+ * and language toggle can be verified without any network access.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
@@ -57,7 +57,7 @@ afterEach(() => {
 });
 
 describe("LandingPage", () => {
-  it("ナビ・ヒーロー・機能・要件・CTA・フッターを描画する", () => {
+  it("renders the nav, hero, features, requirements, CTA and footer", () => {
     render(<LandingPage />);
 
     expect(screen.getAllByText("DeskSpawn").length).toBeGreaterThan(0);
@@ -66,20 +66,16 @@ describe("LandingPage", () => {
     expect(screen.getByText("landing.hero.title2")).toBeTruthy();
     expect(screen.getByText("landing.hero.subtitle")).toBeTruthy();
     expect(screen.getByText("landing.features.title")).toBeTruthy();
-    expect(screen.getByText("landing.browserSection.title")).toBeTruthy();
     expect(screen.getByText("landing.requirements.title")).toBeTruthy();
     expect(screen.getByText("landing.cta.title")).toBeTruthy();
     expect(screen.getByText("landing.footer")).toBeTruthy();
-    // 外部リンクは新規タブで開く
     expect(screen.getByTitle("GitHub").getAttribute("target")).toBe("_blank");
-    // ヒーロー: Microsoft Store が主、GitHub Releases が副
     expect(
       screen.getByRole("link", { name: /landing.hero.storeButton/ }).getAttribute("href"),
     ).toBe("https://apps.microsoft.com/detail/9ntl90c2lxm1");
     expect(
       screen.getByRole("link", { name: /landing.hero.downloadButton/ }).getAttribute("href"),
     ).toBe("https://github.com/shira022/deskspawn/releases");
-    // CTA: 同じ並び
     expect(
       screen.getByRole("link", { name: /landing.cta.storeButton/ }).getAttribute("href"),
     ).toBe("https://apps.microsoft.com/detail/9ntl90c2lxm1");
@@ -88,7 +84,22 @@ describe("LandingPage", () => {
     ).toBe("https://github.com/shira022/deskspawn/releases");
   });
 
-  it("テーマ切替ボタンが HTML クラスと保存設定の両方を切り替える", () => {
+  it("does not render any browser-demo entry points", () => {
+    render(<LandingPage />);
+
+    for (const key of [
+      "landing.hero.tryButton",
+      "landing.hero.tryNote",
+      "landing.browserSection.title",
+      "landing.browserSection.warning",
+      "landing.browserSection.tryButton",
+      "landing.cta.tryButton",
+    ]) {
+      expect(screen.queryByText(key)).toBeNull();
+    }
+  });
+
+  it("switches the HTML class and the saved theme when the theme button is clicked", () => {
     const data = stubLocalStorage();
     render(<LandingPage />);
 
@@ -105,7 +116,7 @@ describe("LandingPage", () => {
     expect(JSON.parse(data[SETTINGS_KEY]).theme).toBe("light");
   });
 
-  it("言語切替ボタンが i18n と保存設定を切り替える", () => {
+  it("updates i18n and the saved language when the language button is clicked", () => {
     const data = stubLocalStorage();
     render(<LandingPage />);
 
@@ -116,7 +127,7 @@ describe("LandingPage", () => {
     expect(JSON.parse(data[SETTINGS_KEY]).language).toBe("en");
   });
 
-  it("保存済みテーマが dark なら初期状態からダークとして描画する", () => {
+  it("renders as dark initially when the saved theme is dark", () => {
     stubLocalStorage({ [SETTINGS_KEY]: JSON.stringify({ theme: "dark" }) });
     render(<LandingPage />);
 

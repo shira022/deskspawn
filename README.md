@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://deskspawn.pages.dev">
-    <img src="https://img.shields.io/badge/Try%20in%20Browser-Cloudflare%20Pages-380d9f?style=flat-square&logo=cloudflare&logoColor=white" alt="Try in Browser">
+    <img src="https://img.shields.io/badge/Official%20Site-Cloudflare%20Pages-380d9f?style=flat-square&logo=cloudflare&logoColor=white" alt="Official Site">
   </a>
   <a href="https://apps.microsoft.com/detail/9ntl90c2lxm1">
     <img src="https://img.shields.io/badge/Microsoft%20Store-DeskSpawn-0078D4?style=flat-square&logo=microsoft&logoColor=white" alt="Microsoft Store">
@@ -49,8 +49,8 @@ DeskSpawn is an **AI-powered app development platform** that runs as a
 The result is saved as **real files on disk** and shown in a **fully local
 live preview** — no cloud runtime, no data leaving your machine.
 
-A **browser demo** is available for evaluation: try the core experience
-without installing anything, then install the desktop app for real work.
+The [official site](https://deskspawn.pages.dev) is a static marketing page
+with product details, downloads and documentation.
 
 ### Use Cases
 
@@ -63,7 +63,7 @@ without installing anything, then install the desktop app for real work.
 
 ## ✨ Features
 
-- **🖥️ Desktop App (main)** — native Windows app (Tauri v2); the browser demo is for evaluation only
+- **🖥️ Desktop App** — native Windows app (Tauri v2)
 - **📁 Real Files on Disk** — generated apps live at `~/deskspawn/apps/`, editable in any editor, backup by folder copy
 - **⚡ Fully Local Preview** — the sidecar starts a local Vite dev server on your real files; works offline
 - **🔑 OS Keychain Protection** — API keys are stored in the Windows Credential Manager, never in app files
@@ -75,26 +75,9 @@ without installing anything, then install the desktop app for real work.
 
 ---
 
-## Desktop vs Web
-
-| | **Desktop App** | **Web Demo** |
-|---|---|---|
-| **Position** | Main product | Evaluation only |
-| **Install** | Microsoft Store, or MSI/NSIS installer (GitHub Releases) | None — open in browser |
-| **Storage** | Real files + SQLite (`~/deskspawn/`) | IndexedDB/OPFS (browser) |
-| **API keys** | OS keychain | Browser storage (less secure) |
-| **Preview** | Local Vite (offline-capable) | WebContainer (Chromium only) |
-| **Full-stack apps** | ✅ (Hono + SQLite) | ❌ |
-| **OS** | Windows 10/11 | Chrome 105+ / Edge 105+ |
-
-> ⚠️ The web version stores data in the browser and is **not** recommended for
-> serious work. Use the desktop app.
-
----
-
 ## 🚀 Quick Start
 
-There are three ways to get DeskSpawn. Pick the one that matches your situation.
+There are two ways to get DeskSpawn. Pick the one that matches your situation.
 
 ### 1. Install (Microsoft Store recommended)
 
@@ -158,13 +141,6 @@ does **not** understand `--ref`). Run with `--help` (POSIX) or `-Help`
 They never touch your app data (`~/deskspawn/` on Linux/macOS,
 `%USERPROFILE%\deskspawn` on Windows) — only the source checkout.
 
-### 3. Web Demo (evaluation)
-
-Visit **[deskspawn.pages.dev](https://deskspawn.pages.dev)**, configure a
-provider, and try generating an app in your browser.
-
----
-
 ## 🛠️ Development
 
 ### Prerequisites
@@ -193,7 +169,7 @@ cd apps/desktop && bun scripts/build-sidecar.mjs && cd ../..
 
 | Command | Description |
 |---|---|
-| `pnpm dev` | Web dev server (http://localhost:5173) |
+| `pnpm dev` | Marketing site dev server (http://localhost:5173) |
 | `pnpm --filter web build` | TypeScript check + web production build |
 | `pnpm --filter web test` | Unit tests (Vitest) |
 | `pnpm --filter web test:ui` | UI component tests |
@@ -208,9 +184,10 @@ cd apps/desktop && bun scripts/build-sidecar.mjs && cd ../..
 ```
 deskspawn/                          # pnpm workspace root
 ├── apps/
-│   ├── web/                        # Web demo (Cloudflare Pages) — thin entry over packages/shared
-│   │   ├── src/                    # Web-only entry: main.tsx, App.tsx, index.css, routes/, test/
-│   │   ├── public/                 # Static assets + _headers
+│   ├── web/                        # Marketing site (static landing page, Cloudflare Pages)
+│   │   ├── src/                    # Site entry: main.tsx, index.css, routes/, lib/, test/
+│   │   ├── public/                 # Static assets + _headers, _redirects
+│   │   ├── wrangler.toml           # Pages project config
 │   └── desktop/                    # Tauri v2 desktop app — thin wrapper over packages/shared
 │       ├── src/                    # Entry point + platform services only (6 files)
 │       ├── src-tauri/              # Rust backend (storage, sidecar, IPC)
@@ -229,8 +206,8 @@ deskspawn/                          # pnpm workspace root
 
 | Concern | Where it lives | Notes |
 |---|---|---|
-| **UI & AI chat flow** | `packages/shared/src/**` | The single source of truth. Both `apps/web` and `apps/desktop` import it directly via the `@deskspawn/shared` alias. Do NOT edit code under `apps/web/src` (except `main.tsx`/`App.tsx`/`routes/`) to fix shared UI/AI logic — edit `packages/shared/src`. |
-| Web entry + routing | `apps/web/src/` | Only `main.tsx`, `App.tsx`, `index.css`, `routes/`, `test/`. Everything else lives in `packages/shared`. |
+| **UI & AI chat flow** | `packages/shared/src/**` | The single source of truth. `apps/desktop` imports it directly via the `@deskspawn/shared` alias; the marketing site imports its UI primitives and i18n. Do NOT edit code under `apps/web/src` (except `main.tsx`, `routes/`, `lib/`) to fix shared UI/AI logic — edit `packages/shared/src`. |
+| Site entry | `apps/web/src/` | Only `main.tsx`, `index.css`, `routes/`, `lib/`, `test/`. Everything else lives in `packages/shared`. |
 | Desktop entry + IPC | `apps/desktop/src/` | Only 6 files: `main.tsx` (sets `__DESKSPAWN_DESKTOP__` flag), `App.tsx`, `vite-env.d.ts`, `index.css`, `lib/ipc.ts` (Tauri bridge — `getSidecarPort` is the only live wrapper), `lib/services.ts`. |
 | Rust backend | `apps/desktop/src-tauri/` | Storage, sidecar lifecycle, security server. |
 | Standalone AI server | `apps/desktop/sidecar/` | Bun-bundled Node server: OpenAI-compatible `/v1` proxy (CORS workaround), preview server, checkpoint & chat-history storage. The AI chat engine itself lives in `packages/shared` (legacy sidecar engine was removed in the 2026-08 audit). |
@@ -238,9 +215,9 @@ deskspawn/                          # pnpm workspace root
 | Shared primitives | `packages/ui`, `packages/ai-core` | True shared packages (not aliased). |
 
 > 💡 **Rule of thumb:** if it's UI, chat, or AI provider logic, it lives in
-> `packages/shared/src` and is imported by both apps via the `@deskspawn/shared`
-> alias. `apps/web/src` and `apps/desktop/src` only contain platform entry &
-> glue code.
+> `packages/shared/src` and is imported by `apps/desktop` via the
+> `@deskspawn/shared` alias. `apps/web/src` renders the static marketing site;
+> `apps/desktop/src` contains the desktop entry & glue code.
 
 ---
 
@@ -248,10 +225,8 @@ deskspawn/                          # pnpm workspace root
 
 - **Desktop**: API keys live in the **OS keychain**; AI requests go through the
   local sidecar proxy; app data is local files under `~/deskspawn/`.
-- **Web demo**: keys and data live in IndexedDB — **evaluation only**. A
-  warning is shown in the UI and on the landing page.
-- Generated apps run in a sandboxed/isolated preview; the web preview uses an
-  iframe sandbox + CSP.
+- The browser app was retired; `apps/web` is a static marketing site with no
+  app execution path. Its response headers and CSP are defined in `public/_headers`.
 
 See [SECURITY.md](SECURITY.md) for the coordinated disclosure process.
 
@@ -268,8 +243,8 @@ See [SECURITY.md](SECURITY.md) for the coordinated disclosure process.
 | **State Management** | Zustand |
 | **AI SDK** | Vercel AI SDK (in sidecar) |
 | **Sidecar Engine** | Node/Bun (bundled, ADR-011) |
-| **Preview** | Local Vite (desktop) / WebContainer (web) |
-| **Storage** | Real files + SQLite (desktop) / IndexedDB (web) |
+| **Preview** | Local Vite via the sidecar (desktop) |
+| **Storage** | Real files + SQLite (desktop) |
 | **Internationalization** | i18next + react-i18next |
 | **Testing** | Vitest + Testing Library + Playwright (E2E) + Rust tests |
 
