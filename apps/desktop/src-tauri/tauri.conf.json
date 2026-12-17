@@ -44,5 +44,10 @@
     "windows": {
       "wix": null
     }
+  },
+  "plugins": {
+    "shell": {
+      "open": "(https://deskspawn\\.pages\\.dev|https://github\\.com/shira022/deskspawn(/.*)?)"
+    }
   }
 }

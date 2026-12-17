@@ -1,6 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { SettingsDialog } from "./SettingsDialog";
+import { SITE_URL, REPO_URL } from "../../lib/external-links";
+
+const openExternalMock = vi.hoisted(() => vi.fn());
+const getAppVersionMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../../lib/external-links", () => ({
+  openExternal: (...args: unknown[]) => openExternalMock(...args),
+  SITE_URL: "https://deskspawn.pages.dev",
+  REPO_URL: "https://github.com/shira022/deskspawn",
+  STORE_URL: "https://apps.microsoft.com/detail/9ntl90c2lxm1",
+}));
+
+vi.mock("../../lib/app-version", () => ({
+  getAppVersion: (...args: unknown[]) => getAppVersionMock(...args),
+}));
 
 // Mock react-i18next
 vi.mock("react-i18next", () => ({
@@ -16,6 +31,10 @@ vi.mock("react-i18next", () => ({
         "settings.simpleMode": "Simple Mode",
         "settings.simpleModeDescription": "Simplified UI for non-engineers",
         "settings.language": "Language",
+        "settings.about": "About",
+        "settings.version": "Version",
+        "settings.officialSite": "Official Website",
+        "settings.githubRepo": "GitHub Repository",
       };
       return translations[key] ?? key;
     },
@@ -53,6 +72,7 @@ vi.mock("lucide-react", () => {
     Globe: createIcon("globe"),
     List: createIcon("list"),
     ChevronRight: createIcon("chevron-right"),
+    Info: createIcon("info"),
   };
 });
 
@@ -61,6 +81,7 @@ describe("SettingsDialog", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    getAppVersionMock.mockResolvedValue("1.2.3");
     Object.assign(mockSettings, {
       theme: "system" as "light" | "dark" | "system",
       uiFontSize: 14,
@@ -113,5 +134,32 @@ describe("SettingsDialog", () => {
   it("contains language option", () => {
     render(<SettingsDialog open={true} onOpenChange={onOpenChange} />);
     expect(screen.getByText("Language")).toBeInTheDocument();
+  });
+
+  it("renders the About section with the version and both link buttons", async () => {
+    render(<SettingsDialog open={true} onOpenChange={onOpenChange} />);
+
+    expect(screen.getByText("About")).toBeInTheDocument();
+    expect(screen.getByText("Version")).toBeInTheDocument();
+    expect(await screen.findByText("1.2.3")).toBeInTheDocument();
+
+    const siteButton = screen.getByRole("button", { name: "Official Website" });
+    const repoButton = screen.getByRole("button", { name: "GitHub Repository" });
+    expect(siteButton).toBeInTheDocument();
+    expect(repoButton).toBeInTheDocument();
+
+    fireEvent.click(siteButton);
+    expect(openExternalMock).toHaveBeenCalledTimes(1);
+    expect(openExternalMock).toHaveBeenCalledWith(SITE_URL);
+
+    fireEvent.click(repoButton);
+    expect(openExternalMock).toHaveBeenCalledTimes(2);
+    expect(openExternalMock).toHaveBeenLastCalledWith(REPO_URL);
+  });
+
+  it("renders a dash when the app version is unavailable", async () => {
+    getAppVersionMock.mockResolvedValue(null);
+    render(<SettingsDialog open={true} onOpenChange={onOpenChange} />);
+    expect(await screen.findByText("—")).toBeInTheDocument();
   });
 });
