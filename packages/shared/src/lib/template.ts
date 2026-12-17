@@ -192,8 +192,8 @@ export default defineConfig({
 
 /**
  * Desktop Hono backend — the generated app's API (ADR-010).
- * Uses bun:sqlite (bundled with bun, zero deps). DB path comes from
- * DATABASE_URL (defaults to ./data/app.db). Run with `bun src/server.ts`.
+ * Each entity is a real SQLite table (see src/lib/db.ts) exposed as a REST
+ * resource. Run with `bun src/server.ts`.
  *
  * IMPORTANT: bun auto-starts the server from the default export when the file
  * is the entry point. Do NOT call Bun.serve() manually here — it would bind
@@ -202,63 +202,93 @@ export default defineConfig({
  * module is not an entry point, so no server starts — use app.request().
  */
 const SERVER_TS = `import { Hono } from "hono";
-import { openDb, getAll, getById, create, update, remove, clear } from "./lib/db";
+import type { Database } from "bun:sqlite";
+import { openDb, query, get, run } from "./lib/db";
 
-// DATABASE_URL abstraction: default to ./data/app.db; override via env
-// (e.g. DATABASE_URL=file:./other.db or a hosted libsql URL in the future).
-// CORS は意図的に設定しない（監査 High-2 2026-08-28）: フロントは vite の
-// proxy（vite.config.ts の /api → 4174）経由の同一オリジンアクセスであり、
-// 任意オリジンからの 127.0.0.1:4174 への読み書きを許す cors() は不要かつ危険。
+export interface Note {
+  id: string;
+  title: string;
+  body: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// Build the routes around an injected database so tests can pass a throwaway
+// in-memory connection. CORS is intentionally omitted: the frontend reaches
+// this API through Vite's same-origin /api proxy, never from a foreign origin.
+export function createApp(db: Database) {
+  const app = new Hono();
+
+  app.get("/api/health", (c) => c.json({ status: "ok" }));
+
+  app.get("/api/notes", (c) => {
+    const notes = query<Note>(
+      db,
+      "SELECT id, title, body, created_at, updated_at FROM notes ORDER BY created_at DESC",
+    );
+    return c.json(notes);
+  });
+
+  app.post("/api/notes", async (c) => {
+    const input = await c.req.json();
+    if (!input || typeof input.title !== "string" || !input.title) {
+      return c.json({ error: "title is required" }, 400);
+    }
+    const now = new Date().toISOString();
+    const note: Note = {
+      id: crypto.randomUUID(),
+      title: input.title,
+      body: typeof input.body === "string" ? input.body : null,
+      created_at: now,
+      updated_at: now,
+    };
+    run(
+      db,
+      "INSERT INTO notes (id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      [note.id, note.title, note.body, note.created_at, note.updated_at],
+    );
+    return c.json(note, 201);
+  });
+
+  app.patch("/api/notes/:id", async (c) => {
+    const id = c.req.param("id");
+    const existing = get<Note>(
+      db,
+      "SELECT id, title, body, created_at, updated_at FROM notes WHERE id = ?",
+      [id],
+    );
+    if (!existing) return c.json({ error: "Not found" }, 404);
+
+    const patch = await c.req.json();
+    if (patch && patch.title !== undefined && (typeof patch.title !== "string" || !patch.title)) {
+      return c.json({ error: "title must be a non-empty string" }, 400);
+    }
+    const title = patch && typeof patch.title === "string" ? patch.title : existing.title;
+    const body =
+      patch && Object.prototype.hasOwnProperty.call(patch, "body")
+        ? typeof patch.body === "string" ? patch.body : null
+        : existing.body;
+    const updated_at = new Date().toISOString();
+    run(db, "UPDATE notes SET title = ?, body = ?, updated_at = ? WHERE id = ?", [
+      title,
+      body,
+      updated_at,
+      id,
+    ]);
+    return c.json({ ...existing, title, body, updated_at });
+  });
+
+  app.delete("/api/notes/:id", (c) => {
+    const result = run(db, "DELETE FROM notes WHERE id = ?", [c.req.param("id")]);
+    if (result.changes === 0) return c.json({ error: "Not found" }, 404);
+    return c.body(null, 204);
+  });
+
+  return app;
+}
+
 const db = openDb();
-
-const app = new Hono();
-
-app.get("/api/health", (c) => c.json({ status: "ok" }));
-
-// ── 汎用コレクション CRUD (ADR-010) ──────────────────────────────
-// フロントエンドは @/lib/storage (StorageAdapter) 経由でアクセスする。
-// コレクション名は任意 (例: "items", "todos", "notes")。ドキュメントは
-// { id: string, ... } の JSON として SQLite (bun:sqlite) に保存される。
-
-app.get("/api/data/:collection", (c) => {
-  return c.json(getAll(db, c.req.param("collection")));
-});
-
-app.get("/api/data/:collection/:id", (c) => {
-  const doc = getById(db, c.req.param("collection"), c.req.param("id"));
-  if (!doc) return c.json({ error: "Not found" }, 404);
-  return c.json(doc);
-});
-
-app.post("/api/data/:collection", async (c) => {
-  const collection = c.req.param("collection");
-  const doc = await c.req.json();
-  if (!doc || typeof doc.id !== "string" || !doc.id) {
-    return c.json({ error: "doc.id (string) is required" }, 400);
-  }
-  return c.json(create(db, collection, doc), 201);
-});
-
-app.put("/api/data/:collection/:id", async (c) => {
-  const collection = c.req.param("collection");
-  const id = c.req.param("id");
-  const patch = await c.req.json();
-  try {
-    return c.json(update(db, collection, id, patch));
-  } catch {
-    return c.json({ error: "Not found" }, 404);
-  }
-});
-
-app.delete("/api/data/:collection/:id", (c) => {
-  remove(db, c.req.param("collection"), c.req.param("id"));
-  return c.body(null, 204);
-});
-
-app.delete("/api/data/:collection", (c) => {
-  clear(db, c.req.param("collection"));
-  return c.body(null, 204);
-});
+export const app = createApp(db);
 
 const port = Number(process.env.PORT) || 4174;
 export default {
@@ -271,27 +301,54 @@ const DB_TS = `import { Database } from "bun:sqlite";
 import { mkdirSync } from "fs";
 import path from "path";
 
-// DB path comes from DATABASE_URL (defaults to ./data/app.db).
-// DATABASE_URL は openDb() 内で遅延評価する。テストが ":memory:" を設定して
-// から開けるようにするため（監査 2026-08-27: モジュール先頭評価だとテストが
-// ライブDB ./data/app.db を破壊していた）。
+// DATABASE_URL is read lazily inside openDb() so tests can set ":memory:"
+// before the first open (a module-level read would touch the live database).
 function getDbUrl(): string {
   return process.env.DATABASE_URL || "file:./data/app.db";
 }
 
-// ── 汎用コレクションストア ────────────────────────────────────────
-// 全コレクションを1テーブル (entries) で管理する。各ドキュメントは
-// JSON 文字列として data カラムに保存。将来 Drizzle 移行時はこの
-// ファイルの関数群だけを置き換える (ADR-010)。
+// Append-only schema history. To change the schema, append a new entry with a
+// NEW id; never edit an already-applied migration and never drop user data.
+export const MIGRATIONS: { id: string; sql: string }[] = [
+  {
+    id: "001_init",
+    sql:
+      "CREATE TABLE IF NOT EXISTS notes (" +
+      "id TEXT PRIMARY KEY," +
+      " title TEXT NOT NULL," +
+      " body TEXT," +
+      " created_at TEXT NOT NULL," +
+      " updated_at TEXT NOT NULL);" +
+      "CREATE INDEX IF NOT EXISTS idx_notes_created_at ON notes(created_at);",
+  },
+];
 
-function initSchema(db: Database): void {
-  db.query("CREATE TABLE IF NOT EXISTS entries ("
-    + "id TEXT PRIMARY KEY,"
-    + " collection TEXT NOT NULL,"
-    + " data TEXT NOT NULL,"
-    + " created_at TEXT NOT NULL,"
-    + " updated_at TEXT NOT NULL)").run();
-  db.query("CREATE INDEX IF NOT EXISTS idx_entries_collection ON entries(collection)").run();
+export function migrate(db: Database, migrations = MIGRATIONS): void {
+  db.query(
+    "CREATE TABLE IF NOT EXISTS _migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
+  ).run();
+  const applied = new Set(
+    (db.query("SELECT id FROM _migrations").all() as { id: string }[]).map((row) => row.id),
+  );
+  const pending = migrations.filter((migration) => !applied.has(migration.id));
+  if (pending.length === 0) return;
+
+  const apply = db.transaction((batch: { id: string; sql: string }[]) => {
+    for (const migration of batch) {
+      const statements = migration.sql
+        .split(";")
+        .map((statement) => statement.trim())
+        .filter(Boolean);
+      for (const statement of statements) {
+        db.query(statement).run();
+      }
+      db.query("INSERT INTO _migrations (id, applied_at) VALUES (?, ?)").run(
+        migration.id,
+        new Date().toISOString(),
+      );
+    }
+  });
+  apply(pending);
 }
 
 export function openDb(): Database {
@@ -299,149 +356,132 @@ export function openDb(): Database {
   if (dbUrl === ":memory:") {
     // In-memory DB for tests — no filesystem writes.
     const db = new Database(":memory:");
-    initSchema(db);
+    db.query("PRAGMA foreign_keys = ON").run();
+    migrate(db);
     return db;
   }
   const dbPath = dbUrl.replace(/^file:/, "");
   const dir = path.dirname(path.resolve(dbPath));
   mkdirSync(dir, { recursive: true });
   const db = new Database(path.resolve(dbPath));
-  initSchema(db);
+  db.query("PRAGMA foreign_keys = ON").run();
+  migrate(db);
   return db;
 }
 
-export function getAll<T = Record<string, unknown>>(db: Database, collection: string): T[] {
-  const rows = db
-    .query("SELECT data FROM entries WHERE collection = ? ORDER BY created_at DESC")
-    .all(collection) as { data: string }[];
-  return rows.map((r) => JSON.parse(r.data) as T);
+export function query<T>(db: Database, sql: string, params: unknown[] = []): T[] {
+  return db.query(sql).all(...params) as T[];
 }
 
-export function getById<T = Record<string, unknown>>(db: Database, collection: string, id: string): T | null {
-  const row = db
-    .query("SELECT data FROM entries WHERE collection = ? AND id = ?")
-    .get(collection, id) as { data: string } | null;
-  return row ? (JSON.parse(row.data) as T) : null;
+export function get<T>(db: Database, sql: string, params: unknown[] = []): T | undefined {
+  return db.query(sql).get(...params) as T | undefined;
 }
 
-export function create<T = Record<string, unknown>>(
+export function run(
   db: Database,
-  collection: string,
-  doc: T & { id: string; created_at: string; updated_at: string },
-): T {
-  db.query(
-    "INSERT INTO entries (id, collection, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-  ).run(doc.id, collection, JSON.stringify(doc), doc.created_at, doc.updated_at);
-  return doc;
-}
-
-export function update<T = Record<string, unknown>>(
-  db: Database,
-  collection: string,
-  id: string,
-  patch: Partial<T>,
-): T {
-  const existing = getById<T & { id: string; created_at: string; updated_at: string }>(
-    db,
-    collection,
-    id,
-  );
-  if (!existing) throw new Error("Not found");
-  const updated = { ...existing, ...patch, id, updated_at: new Date().toISOString() };
-  db.query("UPDATE entries SET data = ?, updated_at = ? WHERE id = ? AND collection = ?")
-    .run(JSON.stringify(updated), updated.updated_at, id, collection);
-  return updated;
-}
-
-export function remove(db: Database, collection: string, id: string): void {
-  db.query("DELETE FROM entries WHERE collection = ? AND id = ?").run(collection, id);
-}
-
-export function clear(db: Database, collection: string): void {
-  db.query("DELETE FROM entries WHERE collection = ?").run(collection);
+  sql: string,
+  params: unknown[] = [],
+): { changes: number; lastInsertRowid: number | bigint } {
+  return db.query(sql).run(...params);
 }
 `;
-const SERVER_TEST_TS = `import { beforeEach, describe, expect, it } from "bun:test";
-import { Hono } from "hono";
-import { openDb, getAll, create, clear } from "./lib/db";
+const SERVER_TEST_TS = `import { Database } from "bun:sqlite";
+import { describe, expect, it } from "bun:test";
+import { migrate, MIGRATIONS, query } from "./lib/db";
 
-// In-memory DB for tests (DATABASE_URL=:memory: keeps the filesystem clean).
-// openDb() は DATABASE_URL を遅延評価するため、ここで設定した ":memory:" が
-// 最初の open で有効になる（監査 2026-08-27: ライブDB破壊の再発防止）。
+// Set the in-memory URL BEFORE importing ./server so no file is ever written.
+// openDb() reads DATABASE_URL lazily, so this connection stays in memory.
 process.env.DATABASE_URL = ":memory:";
-const db = openDb();
+const { app } = await import("./server");
 
-function buildApp() {
-  const app = new Hono();
-  app.get("/api/data/:collection", (c) => c.json(getAll(db, c.req.param("collection"))));
-  app.post("/api/data/:collection", async (c) => {
-    const doc = await c.req.json();
-    if (!doc || typeof doc.id !== "string" || !doc.id) {
-      return c.json({ error: "doc.id (string) is required" }, 400);
-    }
-    return c.json(create(db, c.req.param("collection"), doc), 201);
+const jsonHeaders = { "Content-Type": "application/json" };
+
+function createNote(title: string, body?: string) {
+  return app.request("/api/notes", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ title, body }),
   });
-  app.delete("/api/data/:collection", (c) => {
-    clear(db, c.req.param("collection"));
-    return c.body(null, 204);
-  });
-  return app;
 }
 
-// id は毎回 crypto.randomUUID() で一意化する。固定 id を再利用すると
-// entries.id の UNIQUE 制約に衝突する（監査 2026-08-27）。
-function newDoc() {
-  const now = new Date().toISOString();
-  return { id: crypto.randomUUID(), title: "hello", created_at: now, updated_at: now };
-}
-
-describe("generated app API (ADR-010)", () => {
-  beforeEach(() => {
-    clear(db, "items");
+describe("generated desktop app — real tables (ADR-010)", () => {
+  it("serves the health endpoint", async () => {
+    const res = await app.request("/api/health");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ok" });
   });
 
-  it("creates and lists docs via /api/data/:collection", async () => {
-    const app = buildApp();
-    const doc = newDoc();
+  it("migrate is idempotent and does not duplicate tables or migrations", () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const tableNames = () =>
+      query<{ name: string }>(
+        db,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('notes', '_migrations') ORDER BY name",
+      ).map((row) => row.name);
 
-    const createRes = await app.request("/api/data/items", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(doc),
-    });
-    expect(createRes.status).toBe(201);
+    const before = tableNames();
+    expect(before).toContain("notes");
+    expect(before).toContain("_migrations");
+    expect(MIGRATIONS.length).toBeGreaterThan(0);
 
-    const listRes = await app.request("/api/data/items");
-    const list = await listRes.json();
+    // A second run must apply no migration and leave the schema untouched.
+    migrate(db);
+    expect(tableNames()).toEqual(before);
+    expect(query(db, "SELECT id FROM _migrations")).toHaveLength(MIGRATIONS.length);
+  });
+
+  it("creates, lists, patches and deletes a note", async () => {
+    const created = await createNote("hello", "world");
+    expect(created.status).toBe(201);
+    const note = await created.json();
+    expect(typeof note.id).toBe("string");
+    expect(note.title).toBe("hello");
+    expect(note.body).toBe("world");
+
+    const listed = await app.request("/api/notes");
+    const list = await listed.json();
     expect(list).toHaveLength(1);
-    expect(list[0].id).toBe(doc.id);
+    expect(list[0].id).toBe(note.id);
     expect(list[0].title).toBe("hello");
+
+    const patched = await app.request("/api/notes/" + note.id, {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: "updated" }),
+    });
+    expect(patched.status).toBe(200);
+    const updated = await patched.json();
+    expect(updated.title).toBe("updated");
+    expect(updated.body).toBe("world");
+
+    const removed = await app.request("/api/notes/" + note.id, { method: "DELETE" });
+    expect(removed.status).toBe(204);
+    const after = await app.request("/api/notes");
+    expect(await after.json()).toHaveLength(0);
   });
 
-  it("returns 400 when doc.id is missing", async () => {
-    const app = buildApp();
-    const res = await app.request("/api/data/items", {
+  it("returns 400 when title is missing", async () => {
+    const res = await app.request("/api/notes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "no id" }),
+      headers: jsonHeaders,
+      body: JSON.stringify({ body: "no title" }),
     });
     expect(res.status).toBe(400);
+    const error = await res.json();
+    expect(error.error).toBeDefined();
   });
 
-  it("clears the collection", async () => {
-    const app = buildApp();
-    const doc = newDoc();
-    const createRes = await app.request("/api/data/items", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(doc),
+  it("returns 404 for unknown ids", async () => {
+    const missing = "does-not-exist";
+    const patch = await app.request("/api/notes/" + missing, {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: "nope" }),
     });
-    expect(createRes.status).toBe(201);
-
-    const del = await app.request("/api/data/items", { method: "DELETE" });
-    expect(del.status).toBe(204);
-    const listRes = await app.request("/api/data/items");
-    expect(await listRes.json()).toHaveLength(0);
+    expect(patch.status).toBe(404);
+    const remove = await app.request("/api/notes/" + missing, { method: "DELETE" });
+    expect(remove.status).toBe(404);
   });
 });
 `;
@@ -454,21 +494,12 @@ const VITE_ENV_DTS = `/// <reference types="vite/client" />
 `;
 
 /**
- * Storage adapter factory (frontend storage.ts).
- *
- * Web:   IndexedDB 実装 (storage-idb.ts) を返す。
- *        DB はブラウザ内に保存される（デモ/Web版用）。
- * Desktop: Hono API 実装 (storage-api.ts) を返す (ADR-010)。
- *        DB は生成アプリ自身の Hono バックエンド + bun:sqlite
- *        （ローカル実ファイル、./data/app.db）に保存される。
+ * Web (SPA) storage adapter factory — IndexedDB via storage-idb.ts.
+ * Desktop apps persist through their own Hono + SQLite API instead.
  */
-function getStorageTs(impl: "idb" | "api"): string {
-  const adapterFactory =
-    impl === "api"
-      ? `      const { ApiAdapter } = await import('./storage-api');
-      _instance = new ApiAdapter();`
-      : `      const { IndexedDBAdapter } = await import('./storage-idb');
-      _instance = await IndexedDBAdapter.create(APP_ID);`;
+function getStorageTs(): string {
+  const adapterFactory = `      const { IndexedDBAdapter } = await import('./storage-idb');
+       _instance = await IndexedDBAdapter.create(APP_ID);`;
   return `// ============================================================
 // Storage Adapter Interface
 // ============================================================
@@ -659,84 +690,16 @@ async function ensureCollectionInternal(db: IDBDatabase, collection: string): Pr
 }
 `;
 
-/**
- * Desktop storage adapter — talks to the generated app's own Hono API
- * (src/server.ts), which persists to a local SQLite file via bun:sqlite
- * (ADR-010). Zero browser storage involved.
- */
-const STORAGE_API_TS = `// ============================================================
-// Hono API Storage Adapter (desktop, ADR-010) — bun:sqlite backend
-// ============================================================
-//
-// Pre-installed API-backed implementation of the StorageAdapter interface.
-// AI agents: Import via @/lib/storage - do NOT modify this file.
-//
-// Persistence goes through the generated app's own Hono API
-// (src/server.ts -> src/lib/db.ts), which stores data in a local
-// SQLite file on disk (bun:sqlite, ./data/app.db by default).
-//
-// ============================================================
-
-import type { StorageAdapter } from './storage';
-
-export class ApiAdapter implements StorageAdapter {
-  private dataPath(collection: string, id?: string): string {
-    return '/api/data/' + collection + (id ? '/' + id : '');
-  }
-
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(path, {
-      headers: { 'Content-Type': 'application/json' },
-      ...init,
-    });
-    if (!res.ok) {
-      let msg = 'API error ' + res.status;
-      try {
-        const body = await res.json();
-        if (body && body.error) msg = body.error;
-      } catch { /* ignore */ }
-      throw new Error(msg);
-    }
-    if (res.status === 204) return undefined as T;
-    return res.json() as Promise<T>;
-  }
-
-  async getAll<T extends { id: string }>(collection: string): Promise<T[]> {
-    return this.request<T[]>(this.dataPath(collection));
-  }
-
-  async getById<T extends { id: string }>(collection: string, id: string): Promise<T | null> {
-    return this.request<T | null>(this.dataPath(collection, id));
-  }
-
-  async create<T extends { id: string }>(collection: string, item: Omit<T, 'id' | 'created_at' | 'updated_at'>): Promise<T> {
-    const now = new Date().toISOString();
-    const doc = { ...item, id: crypto.randomUUID(), created_at: now, updated_at: now } as T;
-    return this.request<T>(this.dataPath(collection), {
-      method: 'POST',
-      body: JSON.stringify(doc),
-    });
-  }
-
-  async update<T extends { id: string }>(collection: string, id: string, item: Partial<Omit<T, 'id'>>): Promise<T> {
-    return this.request<T>(this.dataPath(collection, id), {
-      method: 'PUT',
-      body: JSON.stringify(item),
-    });
-  }
-
-  async remove(collection: string, id: string): Promise<void> {
-    await this.request<void>(this.dataPath(collection, id), { method: 'DELETE' });
-  }
-
-  async clear(collection: string): Promise<void> {
-    await this.request<void>(this.dataPath(collection), { method: 'DELETE' });
-  }
-}
-`;
 const APP_ID_TS_PREFIX = `// ============================================================
 // App ID — injected by DeskSpawn at app creation time.
 // DO NOT MODIFY: Uniquely identifies this app's IndexedDB.
+// ============================================================
+
+export const APP_ID = "`;
+
+const APP_ID_TS_PREFIX_DESKTOP = `// ============================================================
+// App ID — injected by DeskSpawn at app creation time.
+// DO NOT MODIFY: stable identifier for this generated app.
 // ============================================================
 
 export const APP_ID = "`;
@@ -758,6 +721,101 @@ initStorage().then(() => {
     </React.StrictMode>
   );
 });`;
+
+const MAIN_TSX_DESKTOP = `import React from 'react';
+import ReactDOM from 'react-dom/client';
+import { App } from './App';
+import './index.css';
+
+// No browser storage to initialise: persistence lives in the SQLite API.
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);`;
+
+const APP_DATA_TS_WEB = `// Demo data module (web / IndexedDB). Extend it with your own entities.
+import { getStorage } from './storage';
+
+export interface Note {
+  id: string;
+  title: string;
+  body: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function listNotes(): Promise<Note[]> {
+  return getStorage().getAll<Note>('notes');
+}
+
+export async function createNote(title: string, body = ''): Promise<Note> {
+  return getStorage().create<Note>('notes', { title, body });
+}
+
+export async function updateNote(id: string, patch: Partial<Pick<Note, 'title' | 'body'>>): Promise<Note> {
+  return getStorage().update<Note>('notes', id, patch);
+}
+
+export async function deleteNote(id: string): Promise<void> {
+  return getStorage().remove('notes', id);
+}
+`;
+
+// Fixed helper — generated apps import it but must never edit it.
+const API_TS = `export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+  });
+  if (!res.ok) {
+    let message = 'API error ' + res.status;
+    try {
+      const body = await res.json();
+      if (body && body.error) message = body.error;
+    } catch {
+      // Response had no JSON error body; keep the status-based message.
+    }
+    throw new Error(message);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
+}
+`;
+
+const APP_DATA_TS_DESKTOP = `// Demo data module (desktop / SQLite REST). Extend it with your own entities.
+import { api } from './api';
+
+export interface Note {
+  id: string;
+  title: string;
+  body: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function listNotes(): Promise<Note[]> {
+  return api<Note[]>('/api/notes');
+}
+
+export async function createNote(title: string, body = ''): Promise<Note> {
+  return api<Note>('/api/notes', {
+    method: 'POST',
+    body: JSON.stringify({ title, body }),
+  });
+}
+
+export async function updateNote(id: string, patch: Partial<Pick<Note, 'title' | 'body'>>): Promise<Note> {
+  return api<Note>('/api/notes/' + encodeURIComponent(id), {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteNote(id: string): Promise<void> {
+  return api<void>('/api/notes/' + encodeURIComponent(id), { method: 'DELETE' });
+}
+`;
 
 const INDEX_CSS = `@import "tailwindcss";
 
@@ -1014,8 +1072,8 @@ export const DESKTOP_API_PORT = 4174;
  *
  * @param language - Language code (e.g. "ja", "en"). Falls back to "ja".
  * @param isDesktop - When true, emits the full-stack template (ADR-010):
- *   Hono backend (src/server.ts), bun:sqlite (src/lib/db.ts), vitest,
- *   and a vite config that proxies /api to the backend port.
+ *   Hono backend (src/server.ts), real bun:sqlite tables (src/lib/db.ts),
+ *   bun test, and a vite config that proxies /api to the backend port.
  */
 export function getTemplateFiles(
   language: LanguageCode,
@@ -1036,27 +1094,39 @@ export function getTemplateFiles(
     },
     { path: "public/favicon.svg", content: FAVICON_SVG },
     { path: "src/vite-env.d.ts", content: VITE_ENV_DTS },
-    // storage.ts: desktop は Hono API + SQLite 実装 (storage-api.ts) を、
-    // web は IndexedDB 実装 (storage-idb.ts) を使う (ADR-010)。
-    {
-      path: "src/lib/storage.ts",
-      content: getStorageTs(isDesktop ? "api" : "idb"),
-    },
+    // IndexedDB storage is web/SPA only. Desktop persists through SQLite.
     ...(isDesktop
-      ? [{ path: "src/lib/storage-api.ts", content: STORAGE_API_TS }]
-      : [{ path: "src/lib/storage-idb.ts", content: STORAGE_IDB_TS }]),
-    { path: "src/lib/app-id.ts", content: APP_ID_TS_PREFIX + "__DESKSPAWN_APP_ID__" + APP_ID_TS_SUFFIX },
-    { path: "src/main.tsx", content: MAIN_TSX },
+      ? []
+      : [
+          { path: "src/lib/storage.ts", content: getStorageTs() },
+          { path: "src/lib/storage-idb.ts", content: STORAGE_IDB_TS },
+        ]),
+    {
+      path: "src/lib/app-id.ts",
+      content:
+        (isDesktop ? APP_ID_TS_PREFIX_DESKTOP : APP_ID_TS_PREFIX) +
+        "__DESKSPAWN_APP_ID__" +
+        APP_ID_TS_SUFFIX,
+    },
+    {
+      path: "src/main.tsx",
+      content: isDesktop ? MAIN_TSX_DESKTOP : MAIN_TSX,
+    },
     { path: "src/index.css", content: INDEX_CSS },
     { path: "src/App.tsx", content: getAppTsx(locale) },
     { path: "src/store/index.ts", content: getStoreIndex(locale) },
     { path: "src/hooks/index.ts", content: getHooksIndex(locale) },
     { path: "src/types/index.ts", content: getTypesIndex(locale) },
+    {
+      path: "src/lib/app-data.ts",
+      content: isDesktop ? APP_DATA_TS_DESKTOP : APP_DATA_TS_WEB,
+    },
   ];
 
   if (isDesktop) {
-    // Full-stack additions (ADR-010): Hono API + bun:sqlite + vitest.
+    // Full-stack additions (ADR-010): Hono API + real bun:sqlite tables.
     files.push(
+      { path: "src/lib/api.ts", content: API_TS },
       { path: "src/server.ts", content: SERVER_TS },
       { path: "src/lib/db.ts", content: DB_TS },
       { path: "src/server.test.ts", content: SERVER_TEST_TS },

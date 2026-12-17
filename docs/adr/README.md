@@ -35,6 +35,8 @@ Lifecycle: `proposed` → `accepted` (human) → `superseded`. One decision per 
 | [020](./020-bundled-bun-runtime-setup.md) | Bundled bun implementation and first-run environment check (implements ADR-011) | accepted | First-run experience, environment checks |
 | [021](./021-agent-harness-agentskills.md) | Single-source agent harness (AGENTS.md, spec-strict skills, four-layer memory) | accepted | Changing `AGENTS.md`, skills, learnings or the harness CI gate |
 | [022](./022-official-site-cloudflare-pages.md) | Official website on Cloudflare Pages (GitHub Pages rejected) | proposed | Hosting, domain, deploy automation or marketing-site changes |
+| [024](./024-generated-app-db-inspector.md) | Database inspector for generated apps (schema, ER diagram, data) | proposed | Changing the DB panel, its Rust commands or the generated-app DB path |
+| [025](./025-generated-app-real-tables.md) | Generated desktop apps use per-entity tables and append-only migrations | proposed | Changing the generated-app template, db helpers, migrations or the coder prompt |
 
 ## Adding a decision
 
