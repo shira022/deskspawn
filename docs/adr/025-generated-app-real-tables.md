@@ -1,4 +1,4 @@
-# ADR-024: Generated desktop apps use per-entity tables and append-only migrations
+# ADR-025: Generated desktop apps use per-entity tables and append-only migrations
 
 ## Status
 
@@ -9,7 +9,7 @@ proposed
 ADR-010 made desktop generated apps full-stack (Hono + bun:sqlite) and chose a generic document
 store: one `entries` table holding documents as JSON, addressed through `/api/data/:collection` and
 a collection-based `StorageAdapter` on the frontend. That is simple, but every generated app has the
-same one-table schema, so the new DB inspector (ADR-022) can only ever draw a single box, and real
+same one-table schema, so the new DB inspector (ADR-024) can only ever draw a single box, and real
 relations (a task that belongs to a list, a comment that belongs to a post) are invisible in SQL and
 unenforceable.
 
