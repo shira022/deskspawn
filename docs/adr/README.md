@@ -34,10 +34,10 @@ Lifecycle: `proposed` → `accepted` (human) → `superseded`. One decision per 
 | [019](./019-updater-disabled-until-signing.md) | Keep the Tauri updater disabled until signing keys are available | accepted | Release pipeline, updater work |
 | [020](./020-bundled-bun-runtime-setup.md) | Bundled bun implementation and first-run environment check (implements ADR-011) | accepted | First-run experience, environment checks |
 | [021](./021-agent-harness-agentskills.md) | Single-source agent harness (AGENTS.md, spec-strict skills, four-layer memory) | accepted | Changing `AGENTS.md`, skills, learnings or the harness CI gate |
-| [022](./022-official-site-cloudflare-pages.md) | Official website on Cloudflare Pages (GitHub Pages rejected) | proposed | Hosting, domain, deploy automation or marketing-site changes |
-| [023](./023-runtime-flow-verification.md) | Runtime flow verification for generated apps (end-of-pipeline gate) | proposed | Generated-app QA, verifier/visual_qa tools, acceptance criteria |
-| [024](./024-generated-app-db-inspector.md) | Database inspector for generated apps (schema, ER diagram, data) | proposed | Changing the DB panel, its Rust commands or the generated-app DB path |
-| [025](./025-generated-app-real-tables.md) | Generated desktop apps use per-entity tables and append-only migrations | proposed | Changing the generated-app template, db helpers, migrations or the coder prompt |
+| [022](./022-official-site-cloudflare-pages.md) | Official website on Cloudflare Pages (GitHub Pages rejected) | accepted | Hosting, domain, deploy automation or marketing-site changes |
+| [023](./023-runtime-flow-verification.md) | Runtime flow verification for generated apps (end-of-pipeline gate) | accepted | Generated-app QA, verifier/visual_qa tools, acceptance criteria |
+| [024](./024-generated-app-db-inspector.md) | Database inspector for generated apps (schema, ER diagram, data) | accepted | Changing the DB panel, its Rust commands or the generated-app DB path |
+| [025](./025-generated-app-real-tables.md) | Generated desktop apps use per-entity tables and append-only migrations | accepted | Changing the generated-app template, db helpers, migrations or the coder prompt |
 
 ## Adding a decision
 

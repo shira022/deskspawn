@@ -1,7 +1,7 @@
 # ADR-022: Official website on Cloudflare Pages (GitHub Pages rejected)
 
 ## Status
-proposed
+accepted
 
 ## Context
 
