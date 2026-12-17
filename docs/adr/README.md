@@ -34,6 +34,7 @@ Lifecycle: `proposed` → `accepted` (human) → `superseded`. One decision per 
 | [019](./019-updater-disabled-until-signing.md) | Keep the Tauri updater disabled until signing keys are available | accepted | Release pipeline, updater work |
 | [020](./020-bundled-bun-runtime-setup.md) | Bundled bun implementation and first-run environment check (implements ADR-011) | accepted | First-run experience, environment checks |
 | [021](./021-agent-harness-agentskills.md) | Single-source agent harness (AGENTS.md, spec-strict skills, four-layer memory) | accepted | Changing `AGENTS.md`, skills, learnings or the harness CI gate |
+| [022](./022-official-site-cloudflare-pages.md) | Official website on Cloudflare Pages (GitHub Pages rejected) | proposed | Hosting, domain, deploy automation or marketing-site changes |
 | [024](./024-generated-app-db-inspector.md) | Database inspector for generated apps (schema, ER diagram, data) | proposed | Changing the DB panel, its Rust commands or the generated-app DB path |
 
 ## Adding a decision

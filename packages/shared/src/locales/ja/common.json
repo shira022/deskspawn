@@ -387,9 +387,7 @@
       "title2": "デスクトップで。",
       "subtitle": "チャットで伝えるだけ。AIが実ファイルのアプリを生成し、ローカルプレビューで即確認できます。データはすべてあなたのPCに留まります。",
       "storeButton": "Microsoft Store で入手",
-      "downloadButton": "GitHub からダウンロード",
-      "tryButton": "ブラウザで試す",
-      "tryNote": "⚠️ ブラウザ版は体験用です。データはブラウザ内（IndexedDB）に保存されるため、デスクトップ版より安全性が劣ります。"
+      "downloadButton": "GitHub からダウンロード"
     },
     "demo": {
       "userMessage": "タスク管理アプリを作って",
@@ -412,25 +410,18 @@
       "item6Title": "お好みのAIプロバイダ",
       "item6Desc": "OpenAI、Anthropic、Googleなど、お持ちのAPIキーをそのまま使用。Ollamaを使えば完全無料でローカル完結。"
     },
-    "browserSection": {
-      "title": "ブラウザでも体験できます",
-      "desc": "Web版はデスクトップアプリの主要機能をブラウザで手軽に体験できます。インストール不要ですぐに試せます。",
-      "warning": "⚠️ ブラウザ版は体験用です。APIキーやアプリのデータはブラウザ内（IndexedDB）に保存されるため、デスクトップ版（OSキーチェーン＋ローカル保存）より安全性が劣ります。本格的な利用はデスクトップアプリをご利用ください。",
-      "tryButton": "ブラウザで試す"
-    },
     "requirements": {
       "title": "推奨環境",
       "desktopTitle": "デスクトップアプリ",
       "desktopDesc": "Windows 10 / 11（WebView2 プリインストール）",
-      "webTitle": "Web版（体験用）",
-      "webDesc": "Chrome 105+ / Edge 105+ 推奨。プレビューなど一部機能は Chromium 系ブラウザ限定。"
+      "webTitle": "公式サイト",
+      "webDesc": "製品情報、ダウンロードリンク、ドキュメントは deskspawn.pages.dev をご覧ください。サイトは静的なランディングページです。アプリの作成にはデスクトップアプリが必要です。"
     },
     "cta": {
       "title": "さっそく始めてみませんか？",
       "subtitle": "ダウンロードしてインストールするだけ。数分で使い始められます。",
       "storeButton": "Microsoft Store で入手",
-      "downloadButton": "GitHub からダウンロード",
-      "tryButton": "ブラウザで試す"
+      "downloadButton": "GitHub からダウンロード"
     },
     "footer": "DeskSpawn — AI がアプリを作る。コードは不要です。"
   },

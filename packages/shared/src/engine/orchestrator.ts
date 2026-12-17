@@ -162,6 +162,15 @@ export type PhaseErrorKind = 'timeout' | 'aborted' | 'network' | 'auth' | 'ratel
 /** visual_qa 判定の状態。 */
 export type QaVerdict = 'current' | 'stale' | 'not-run' | 'failed';
 
+/**
+ * Result state of the end-of-pipeline runtime flow gate.
+ * current = the flow gate passed against the final code.
+ * stale   = the flow gate passed, but the code changed afterwards.
+ * not-run = the runtime flow gate did not execute (its absence is not a pass).
+ * failed  = the flow gate ran and at least one assertion failed.
+ */
+export type FlowVerdict = 'current' | 'stale' | 'not-run' | 'failed';
+
 export interface PipelineResult {
   text: string;
   usage: Usage;
@@ -176,6 +185,10 @@ export interface PipelineResult {
    * failed  = visual_qa は実行されたが判定を返さなかった（例外 / タイムアウト / 空応答）。
    */
   qaVerdict: QaVerdict;
+  /** State of the end-of-pipeline runtime flow gate. 'not-run' is not a pass. */
+  flowVerdict: FlowVerdict;
+  /** Human-readable names of failed flow assertions; empty when none failed. */
+  flowFailures: string[];
   /** ループを中断した理由。'aborted' はユーザーの停止操作。 */
   interruptedBy?: 'timeout' | 'aborted' | 'error';
   /** パイプライン中に成功したファイル変更が1つでもあったか。 */
@@ -938,6 +951,10 @@ export async function runPipelineForLevel(
     phases: executedPhases,
     failedPhases,
     qaVerdict,
+    // The runtime flow gate lands in a follow-up change. Until then an absent
+    // gate is reported as 'not-run', never as a pass.
+    flowVerdict: 'not-run',
+    flowFailures: [],
     interruptedBy,
     fileChangesApplied: lastFileChangeIndex !== -1,
   };
