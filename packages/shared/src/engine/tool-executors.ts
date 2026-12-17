@@ -186,6 +186,9 @@ export function sanitizeIdentifier(raw: string): string {
   return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
 }
 
+export const DESKTOP_CRUD_TEMPLATE_ERROR =
+  'The "crud" template is web-only and is not available in desktop apps: the desktop template does not ship src/lib/storage.ts, so generated getStorage() hooks would have broken imports. For desktop apps, model each entity as a real SQLite table with append-only migrations in src/lib/db.ts and expose one REST resource per entity under /api/<plural> in src/server.ts (ADR-025). Write that code with mode="file" actions instead of a template action.';
+
 /**
  * CRUDテンプレートアクションを実行する。
  * IndexedDBストレージアダプター用のTypeScriptフックを生成する。
@@ -195,6 +198,10 @@ export function sanitizeIdentifier(raw: string): string {
  * コード注入を防止）。生成後は checkTsSecurity で危険パターンを再検証する。
  */
 async function executeTemplateAction(pid: string, action: TemplateAction, result: ApplyResult): Promise<void> {
+  if (isDesktopEnv()) {
+    throw new Error(DESKTOP_CRUD_TEMPLATE_ERROR);
+  }
+
   const { tableName, columns: rawColumns } = action;
   const AUTO_COLUMNS = ["created_at", "updated_at"];
   // 補間前に必ずサニタイズ。列名はスネークケース化 → ID 化の順で正規化する
