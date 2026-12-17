@@ -5,7 +5,7 @@
 > Playwright-over-CDP automation against the live WebView2.
 >
 > - Version under test: **v0.4.2** (desktop-first monorepo; single-version policy)
-> - Applies to: **desktop app (main product)** — the web demo is evaluation-only
+> - Applies to: **desktop app (main product)** — the browser app was retired (ADR-022)
 > - Companion doc: [spec.md](./spec.md) (architecture). This document is the
 >   user-visible behavior spec; it does not modify or replace `spec.md`.
 >

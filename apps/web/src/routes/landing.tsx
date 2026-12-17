@@ -1,11 +1,11 @@
 /**
- * ランディングページ — DeskSpawn
+ * DeskSpawn landing page — the static marketing site.
  *
- * デスクトップアプリメイン・Web版は体験用という位置づけの製品紹介ページ。
- * i18n 対応（日本語/英語）。
+ * Presents the desktop app, its download and Store links, and documentation
+ * entry points. i18n is supported in English and Japanese.
  */
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@deskspawn/shared/components/ui/button";
 import { Badge } from "@deskspawn/shared/components/ui/badge";
@@ -14,11 +14,9 @@ import { GithubIcon } from "@deskspawn/shared/components/common/BrandIcons";
 import { SETTINGS_KEY } from "@deskspawn/shared/lib/constants";
 import {
   Sparkles,
-  ArrowRight,
   Bot,
   Globe,
   Cpu,
-  Play,
   Monitor,
   Sun,
   Moon,
@@ -29,7 +27,6 @@ import {
   KeyRound,
   Database,
   FlaskConical,
-  AlertTriangle,
 } from "lucide-react";
 
 const MS_STORE_URL = "https://apps.microsoft.com/detail/9ntl90c2lxm1";
@@ -464,11 +461,6 @@ function FeatureCard({ icon, titleKey, descKey }: FeatureCardProps) {
 export function LandingPage() {
   const { t, i18n } = useTranslation();
 
-  const handleGetStarted = useCallback(() => {
-    localStorage.setItem("deskspawn_route", "/app");
-    window.location.reload();
-  }, []);
-
   return (
     <div className="min-h-screen bg-background">
 
@@ -529,14 +521,7 @@ export function LandingPage() {
                   {t("landing.hero.downloadButton")}
                 </a>
               </Button>
-              <Button size="lg" variant="outline" onClick={handleGetStarted}>
-                <Play className="h-4 w-4 mr-2" />
-                {t("landing.hero.tryButton")}
-              </Button>
             </div>
-            <p className="text-[11px] text-amber-600/80 dark:text-amber-400/70 max-w-md mx-auto leading-relaxed">
-              {t("landing.hero.tryNote")}
-            </p>
           </div>
 
           {/* Demo */}
@@ -585,30 +570,6 @@ export function LandingPage() {
             titleKey="landing.features.item6Title"
             descKey="landing.features.item6Desc"
           />
-        </div>
-      </section>
-
-      {/* ── Browser 体験版セクション ───────────────────────────────────────── */}
-      <section className="max-w-5xl mx-auto px-6 pb-20">
-        <div className="rounded-xl border bg-card p-8 text-center">
-          <Globe className="mx-auto h-8 w-8 text-primary/60 mb-3" />
-          <h2 className="text-2xl font-bold tracking-tight">{t("landing.browserSection.title")}</h2>
-          <p className="text-muted-foreground mt-2 max-w-xl mx-auto">
-            {t("landing.browserSection.desc")}
-          </p>
-          <div className="mt-5 flex justify-center">
-            <Button variant="outline" size="lg" onClick={handleGetStarted}>
-              <Play className="h-4 w-4 mr-2" />
-              {t("landing.browserSection.tryButton")}
-            </Button>
-          </div>
-          {/* 体験版警告バナー */}
-          <div className="mt-6 max-w-2xl mx-auto flex gap-2 rounded-lg border border-amber-200 bg-amber-50/50 dark:border-amber-900/30 dark:bg-amber-950/20 px-5 py-4 text-left">
-            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-700/80 dark:text-amber-400/80 leading-relaxed">
-              {t("landing.browserSection.warning")}
-            </p>
-          </div>
         </div>
       </section>
 
@@ -665,10 +626,6 @@ export function LandingPage() {
               <Download className="h-4 w-4 mr-2" />
               {t("landing.cta.downloadButton")}
             </a>
-          </Button>
-          <Button size="lg" variant="outline" onClick={handleGetStarted}>
-            {t("landing.cta.tryButton")}
-            <ArrowRight className="h-4 w-4 ml-2" />
           </Button>
         </div>
       </section>
