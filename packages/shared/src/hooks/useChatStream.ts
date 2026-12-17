@@ -12,7 +12,7 @@ import type { ChatMessage, StepLogEntry, TokenUsage, PipelineTierLevel } from ".
 import { providerLabels, providerNeedsApiKey } from "../lib/constants";
 import { isDesktopEnv } from "../lib/platform";
 import { newMessageId } from "../lib/ids";
-import type { QaVerdict } from "../engine/orchestrator";
+import type { QaVerdict, FlowVerdict } from "../engine/orchestrator";
 import { loadApiKey } from "../lib/storage";
 import i18n from "../lib/i18n";
 import { calculateCost } from "../lib/cost";
@@ -351,6 +351,18 @@ export interface SummarizeOptions {
    * failed  = visual_qa は実行されたが判定を返さなかった（最終状態は未確認）。
    */
   qaVerdict?: QaVerdict;
+  /**
+   * State of the end-of-pipeline runtime flow gate.
+   * current = the flow gate passed against the final code (success can be asserted).
+   * stale   = the flow gate passed, but the code changed afterwards.
+   * not-run = the flow gate did not execute (its absence is not a pass).
+   * failed  = the flow gate ran and at least one assertion failed.
+   */
+  flowVerdict?: FlowVerdict;
+  /** Human-readable names of failed flow assertions; empty when none failed. */
+  flowFailures?: string[];
+  /** Unique tool names taken from error step-log entries. */
+  stepErrorTools?: string[];
   /** ループを中断した理由。'aborted' はユーザーの停止操作。 */
   interruptedBy?: "timeout" | "aborted" | "error";
   /** 例外などで停止したフェーズ名（interruptedBy のフェーズ表示に使う）。 */
@@ -374,6 +386,9 @@ export function summarizePipelineResult(
     stepErrorCount = 0,
     phaseFailed = false,
     qaVerdict = "current",
+    flowVerdict = "not-run",
+    flowFailures = [],
+    stepErrorTools = [],
     interruptedBy,
     failedPhases = [],
     fileChangesApplied = false,
@@ -445,9 +460,20 @@ export function summarizePipelineResult(
       } else if (verificationFailed) {
         parts.push("⚠️ **ステータス**: 一部の問題が検出されました。詳細は下の「フェーズ詳細」で確認できます。\n");
       } else if (hasStepErrors) {
-        parts.push(`ℹ️ **ステータス**: 生成中に ${stepErrorCount} 件のツールエラーがありましたが、生成は完了しました。\n`);
-      } else {
+        parts.push(
+          stepErrorTools.length > 0
+            ? `ℹ️ **ステータス**: 生成中に次のツールでエラーが発生しました: ${stepErrorTools.join(', ')}（生成は完了しました）。\n`
+            : `ℹ️ **ステータス**: 生成中に ${stepErrorCount} 件のツールエラーがありましたが、生成は完了しました。\n`,
+        );
+      } else if (flowVerdict === 'failed') {
+        parts.push("❌ **ステータス**: 生成完了（動作検証に失敗）\n");
+        for (const failure of flowFailures) {
+          parts.push(`- ${failure}\n`);
+        }
+      } else if (flowVerdict === 'current') {
         parts.push("✅ **ステータス**: 正常に生成されました\n");
+      } else {
+        parts.push("⚠️ **ステータス**: 生成完了（動作未検証）— 画面の表示確認のみで、ボタン操作などの動作は検証していません。\n");
       }
 
       if (failedVerdict || staleVerdict) {
@@ -485,9 +511,20 @@ export function summarizePipelineResult(
       } else if (verificationFailed) {
         parts.push("⚠️ **Status**: Some issues were detected. Check 'Phase Details' below for more info.\n");
       } else if (hasStepErrors) {
-        parts.push(`ℹ️ **Status**: ${stepErrorCount} tool error(s) occurred during generation, but the generation completed.\n`);
-      } else {
+        parts.push(
+          stepErrorTools.length > 0
+            ? `ℹ️ **Status**: Tool errors occurred during generation: ${stepErrorTools.join(', ')} (the generation completed).\n`
+            : `ℹ️ **Status**: ${stepErrorCount} tool error(s) occurred during generation, but the generation completed.\n`,
+        );
+      } else if (flowVerdict === 'failed') {
+        parts.push("❌ **Status**: Generated — runtime verification failed\n");
+        for (const failure of flowFailures) {
+          parts.push(`- ${failure}\n`);
+        }
+      } else if (flowVerdict === 'current') {
         parts.push("✅ **Status**: Generated successfully\n");
+      } else {
+        parts.push("⚠️ **Status**: Generated — runtime behaviour not verified (only the rendered screen was checked).\n");
       }
 
       if (failedVerdict || staleVerdict) {
@@ -1055,12 +1092,17 @@ export function useChatStream(): UseChatStreamReturn {
           }
 
           // Generate summary from phase outputs instead of showing raw pipeline text
+          const errorEntries = stepLogs.filter((l) => l.status === "error");
+          const stepErrorTools = [...new Set(errorEntries.map((l) => l.toolName))];
           const summaryText = summarizePipelineResult(localPhaseOutputs, {
             simpleMode: settings.simpleMode,
             language: settings.language,
-            stepErrorCount: stepLogs.filter((l) => l.status === "error").length,
+            stepErrorCount: errorEntries.length,
             phaseFailed: pipelineResult.failedPhases.length > 0,
             qaVerdict: pipelineResult.qaVerdict,
+            flowVerdict: pipelineResult.flowVerdict,
+            flowFailures: pipelineResult.flowFailures,
+            stepErrorTools,
             interruptedBy: pipelineResult.interruptedBy,
             failedPhases: pipelineResult.failedPhases,
             fileChangesApplied: pipelineResult.fileChangesApplied,
