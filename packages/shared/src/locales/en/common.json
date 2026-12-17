@@ -30,7 +30,11 @@
     "simpleMode": "Simple Mode",
     "simpleModeDescription": "Keep AI responses concise — describe only what features were added or what was fixed, in plain language",
     "language": "Language",
-    "provider": "Provider"
+    "provider": "Provider",
+    "about": "About",
+    "version": "Version",
+    "officialSite": "Official Website",
+    "githubRepo": "GitHub Repository"
   },
   "languages": {
     "ja": "日本語",
@@ -485,6 +489,8 @@
     "complete": "Done",
     "error": "Error",
     "sidecarConnected": "Sidecar ✓",
-    "sidecarOffline": "Sidecar offline"
+    "sidecarOffline": "Sidecar offline",
+    "openSite": "Open official website",
+    "openRepo": "Open GitHub repository"
   }
 }
