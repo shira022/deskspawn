@@ -5,6 +5,9 @@
 //! has no on-disk database to inspect.
 //!
 //! Security rules:
+//! - `app_id` is validated (format + registry membership) via
+//!   `commands::apps::validate_app_id` before any path is resolved, so a
+//!   traversal or absolute id cannot redirect reads/writes to another app.
 //! - Paths are resolved ONLY through `engine::workspace::app_dir`.
 //! - Read connections are opened `read_only(true)` + `create_if_missing(false)`.
 //! - All user-supplied values are bound as query parameters, never interpolated.
@@ -12,6 +15,7 @@
 //!   table's `PRAGMA table_info`) before being quoted as identifiers.
 //! - Write commands are gated by `is_owner`.
 
+use crate::commands::apps::validate_app_id;
 use crate::engine::workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,10 +88,13 @@ fn is_owner(_app_id: &str) -> bool {
 }
 
 /// The ONLY place where the generated app DB path is resolved.
+///
+/// Every db_viewer command funnels through here, so validating the app id
+/// before resolution rejects traversal / absolute / unregistered ids for all
+/// of them without duplicating the rule from `apps::validate_app_id`.
 fn db_path(app_id: &str) -> Result<PathBuf, String> {
-    Ok(workspace::app_dir(app_id)?
-        .join("data")
-        .join("app.db"))
+    validate_app_id(app_id)?;
+    Ok(workspace::app_dir(app_id)?.join("data").join("app.db"))
 }
 
 fn read_options(path: &Path) -> SqliteConnectOptions {
@@ -707,6 +714,43 @@ mod tests {
         assert!(build_rows(&mut conn, "users; DROP TABLE users", 50, 0)
             .await
             .is_err());
+    }
+
+    #[test]
+    fn db_path_rejects_traversal_and_invalid_app_ids() {
+        // Format check rejects these before any registry read or path join.
+        assert!(db_path("../../evil").is_err());
+        assert!(db_path("../evil").is_err());
+        assert!(db_path("/etc/passwd").is_err());
+        assert!(db_path("app-not-hex").is_err());
+    }
+
+    #[tokio::test]
+    async fn every_db_viewer_command_rejects_traversal_app_id() {
+        let bad = "../../evil".to_string();
+        assert!(get_app_db_schema(bad.clone()).await.is_err());
+        assert!(get_app_db_rows(bad.clone(), "users".to_string(), 50, 0)
+            .await
+            .is_err());
+        assert!(update_app_db_cell(
+            bad.clone(),
+            "users".to_string(),
+            "id".to_string(),
+            Value::Null,
+            "name".to_string(),
+            Value::Null,
+        )
+        .await
+        .is_err());
+        assert!(delete_app_db_row(
+            bad.clone(),
+            "users".to_string(),
+            "id".to_string(),
+            Value::Null,
+        )
+        .await
+        .is_err());
+        assert!(run_app_db_sql(bad, "SELECT 1".to_string()).await.is_err());
     }
 
     #[test]
