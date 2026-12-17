@@ -8,8 +8,8 @@
 DeskSpawn is an open-source, AI-powered **app development platform**.
 A user describes an app in natural language; a multi-agent AI pipeline plans,
 writes, verifies, and iterates on the code; and the result is shown in a live
-preview. The **desktop app is the main product**; a browser version exists as
-an evaluation demo.
+preview. The **desktop app is the product**; `apps/web` is the static marketing
+site.
 
 ---
 
@@ -20,7 +20,7 @@ pnpm monorepo with three layers:
 ```
 deskspawn/
 ├── apps/
-│   ├── web/                       # Web demo (Vite + React, Cloudflare Pages)
+│   ├── web/                       # Marketing site (static landing page, Cloudflare Pages)
 │   └── desktop/                   # Tauri v2 desktop app (Windows)
 │       ├── src/                   # Thin entry + platform services
 │       ├── src-tauri/             # Rust backend (storage, sidecar mgmt, IPC)
@@ -48,11 +48,13 @@ deskspawn/
 - **Preview**: local Vite dev server started by the sidecar on the real app
   directory (fully offline, ADR-008)
 
-### Web version (evaluation)
+### Marketing site
 
-- Same shared component tree, but storage uses **IndexedDB/OPFS** and preview
-  uses **WebContainer** (cloud-free but requires Chromium + cross-origin
-  isolation). Marked as evaluation-only in the UI.
+- `apps/web` renders a static landing page with product, download and
+  documentation links. It uses shared UI primitives and i18n only; there is no
+  browser app, app execution path or browser-side storage.
+- Deploy configuration lives in `wrangler.toml`, `public/_redirects` and
+  `public/_headers` (ADR-022).
 
 ---
 
@@ -78,7 +80,8 @@ deskspawn/
   (`client_id TEXT UNIQUE` + `payload TEXT` holding the full message JSON),
   saved atomically via `save_chat_messages` (whole-table replace).
 - **API keys**: OS keychain (Windows Credential Manager) via Rust IPC.
-- **Web version**: IndexedDB/OPFS for apps + API keys (evaluation only).
+- **Browser app**: retired. IndexedDB/OPFS paths no longer ship; `apps/web` is
+  a static marketing site.
 
 ---
 
@@ -107,8 +110,10 @@ abstraction and automatic port fallback (4174 → +10).
 
 | Platform | Engine | Notes |
 |---|---|---|
-| Web | WebContainer | sandboxed Node, needs Chromium + COOP/COEP |
 | Desktop | local Vite via sidecar | runs on the real app directory, fully offline |
+
+The browser preview (WebContainer) was retired with the browser app; the
+marketing site has no preview.
 
 The preview manager is a lazy Proxy singleton (`lib/preview/index.ts`) that
 picks the platform implementation on first access. The shared `PreviewPanel`
@@ -151,8 +156,9 @@ agent composition:
 - Desktop: API keys in **OS keychain**; app data is local files; AI calls go
   through the local sidecar proxy (keys never sent to external servers
   directly)
-- Web: keys in IndexedDB — **evaluation only** (warning shown in UI)
-- CSP and connect-src documented for the web deployment
+- Browser app: retired; the marketing site stores no app data or API keys
+- The static site's CSP is defined in `apps/web/public/_headers` and
+  `apps/web/index.html`
 - ADRs must never contain personal information (privacy rule)
 
 ---

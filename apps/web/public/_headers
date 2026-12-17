@@ -1,16 +1,10 @@
-# ── Cross-Origin Isolation (WebContainer 必須) ──────────────────────────────
-# WebContainer が SharedArrayBuffer を使用するために必要。
-# coep: "credentialless" で boot しているため credentialless で十分。
-# ── Content Security Policy ─────────────────────────────────────────────────
-# スクリプト注入（XSS）対策。許可した送信元・リソースのみ読み込む。
-# WebContainer は WASM + eval + inline script が必要なため unsafe-inline + unsafe-eval + wasm-unsafe-eval を許可。
-# WebContainer.boot() が隠し iframe (https://stackblitz.com) を作成するため frame-src 必須。
-# Cloudflare Pages はマルチライン非対応のため CSP は単一行で記述。
-# ── MIME スニッフィング防止 | リファラー制御 | 不要機能ブロック ────────────
+# ── Static Marketing Site ─────────────────────────────────────────────────────
+# This is a static marketing site: no browser app, no WASM and no eval.
+# Cloudflare Pages does not accept multi-line values, so CSP stays on one line.
+# ── MIME sniffing | referrer control | unused features ───────────────────────
 /*
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: credentialless
-   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; worker-src 'self' blob: https://*.staticblitz.com; frame-src https://stackblitz.com https://*.webcontainer-api.io; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.staticblitz.com; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://*.googleapis.com https://api.github.com https://models.dev https://*.staticblitz.com https://*.webcontainer-api.io; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
   X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
