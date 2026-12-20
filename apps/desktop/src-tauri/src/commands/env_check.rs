@@ -157,3 +157,16 @@ mod tests {
         assert!(!is_safe_open_url(""));
     }
 }
+
+#[cfg(test)]
+mod winget_tests {
+    use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn check_winget_reports_not_applicable_on_non_windows() {
+        let status = check_winget().expect("check_winget should succeed off Windows");
+        assert!(!status.available);
+        assert!(!status.applicable);
+    }
+}

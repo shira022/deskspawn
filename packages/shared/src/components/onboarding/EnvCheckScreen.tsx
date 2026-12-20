@@ -70,12 +70,13 @@ function formatSize(mb: number): string {
 
 async function readSetupSupport(
   p: RuntimeEnvProvider,
-): Promise<{ available: boolean; supported: boolean }> {
-  const [available, supported] = await Promise.all([
-    p.isWingetAvailable().catch(() => false),
-    p.isAutoSetupSupported().catch(() => false),
-  ]);
-  return { available, supported };
+): Promise<{ available: boolean | null; supported: boolean | null }> {
+  try {
+    const support = await p.getSetupSupport();
+    return { available: support.available, supported: support.applicable };
+  } catch {
+    return { available: null, supported: null };
+  }
 }
 
 export function EnvCheckScreen({ onReady }: Props) {

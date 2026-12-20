@@ -38,7 +38,7 @@ that build (see ADR-017).
 
 | Component | Requirement |
 |-----------|-------------|
-| OS | **Windows 10** or **Windows 11** (Linux packages are also published). macOS is supported for development from source via the bootstrap script; no installer is published. |
+| OS | **Windows 10** or **Windows 11** (Linux packages are also published). macOS (Apple Silicon) is supported for development from source via the bootstrap script; no installer is published. Intel Macs are not supported yet because the pinned Bun runtime ships only a `darwin-arm64` asset. |
 | WebView2 | Preinstalled on Windows 11; on Windows 10 it is installed automatically |
 | RAM | 4 GB minimum (8 GB recommended) |
 | Disk | ~200 MB for the app, plus space for your generated apps |

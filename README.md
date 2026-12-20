@@ -45,7 +45,7 @@
 
 DeskSpawn is an **AI-powered app development platform** that runs as a
 **native desktop app** (Windows distribution; macOS is supported for development
-from source). Describe an app in natural language, and a
+from source on Apple Silicon). Describe an app in natural language, and a
 **multi-agent AI pipeline** plans, writes, verifies, and iterates on the code.
 The result is saved as **real files on disk** and shown in a **fully local
 live preview** — no cloud runtime, no data leaving your machine.

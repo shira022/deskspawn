@@ -44,14 +44,14 @@ Main screen layout (verified):
 
 | Item | Value (this session) |
 |---|---|
-| Host | Windows 11 (WSL2 dev, host-direct verification); macOS (source-build dev) |
+| Host | Windows 11 (WSL2 dev, host-direct verification); macOS source-build dev is covered separately by ADR-026 |
 | Build | `cargo-tauri build --no-bundle` (production mode, serves `tauri.localhost`; `beforeBuildCommand` builds the frontend) |
 | Frontend | `pnpm --filter desktop build` → bundled into the exe |
-| Sidecar | bun-compiled `deskspawn-sidecar-x86_64-pc-windows-msvc.exe` |
+| Sidecar | bun-compiled `deskspawn-sidecar-x86_64-pc-windows-msvc.exe` (macOS dev builds produce the `aarch64-apple-darwin` sidecar instead) |
 | AI provider | configured provider/model (key stored in the OS keychain) |
 | Sidecar port | `<port>` (dynamic; default ≈3009, falls back 3009→3010→… when taken) |
 | Preview | local Vite on `localhost:<port>` (dynamic; app switch moves it) |
-| CDP | `--remote-debugging-port=<port>` (dev/E2E only; WebView2 binds `::1`, portproxy v4tov6 for WSL access) |
+| CDP | `--remote-debugging-port=<port>` (dev/E2E only; WebView2 binds `::1`, portproxy v4tov6 for WSL access — Windows host only) |
 | App data root | `~/deskspawn/` (apps/ · config/ · templates/ · tools/) |
 
 ### Build & launch recipe (for reproducible tests)

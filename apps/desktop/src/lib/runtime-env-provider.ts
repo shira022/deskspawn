@@ -34,13 +34,8 @@ export const desktopRuntimeEnvProvider: RuntimeEnvProvider = {
       cb(event.payload),
     ),
 
-  isWingetAvailable: async () => {
+  getSetupSupport: async () => {
     const status = await invoke<WingetStatus>("check_winget");
-    return status.available;
-  },
-
-  isAutoSetupSupported: async () => {
-    const status = await invoke<WingetStatus>("check_winget");
-    return status.applicable;
+    return { available: status.available, applicable: status.applicable };
   },
 };

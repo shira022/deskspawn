@@ -88,8 +88,9 @@ function makeProvider(
     check: vi.fn().mockResolvedValue([bunOk, webviewOk]),
     install: vi.fn().mockResolvedValue([bunOk, webviewOk]),
     subscribeProgress: vi.fn().mockResolvedValue(vi.fn()),
-    isWingetAvailable: vi.fn().mockResolvedValue(true),
-    isAutoSetupSupported: vi.fn().mockResolvedValue(true),
+    getSetupSupport: vi
+      .fn()
+      .mockResolvedValue({ available: true, applicable: true }),
     ...overrides,
   };
 }
@@ -193,8 +194,9 @@ describe("EnvCheckScreen", () => {
     const provider = makeProvider({
       check: vi.fn().mockResolvedValue([bunMissing]),
       install: vi.fn(),
-      isWingetAvailable: vi.fn().mockResolvedValue(false),
-      isAutoSetupSupported: vi.fn().mockResolvedValue(false),
+      getSetupSupport: vi
+        .fn()
+        .mockResolvedValue({ available: false, applicable: false }),
     });
     registerRuntimeEnvProvider(provider);
     const onReady = vi.fn();
@@ -212,8 +214,9 @@ describe("EnvCheckScreen", () => {
     vi.useFakeTimers();
     const provider = makeProvider({
       check: vi.fn().mockResolvedValue([bunOk]),
-      isWingetAvailable: vi.fn().mockResolvedValue(false),
-      isAutoSetupSupported: vi.fn().mockResolvedValue(false),
+      getSetupSupport: vi
+        .fn()
+        .mockResolvedValue({ available: false, applicable: false }),
     });
     registerRuntimeEnvProvider(provider);
     const onReady = vi.fn();
@@ -224,6 +227,45 @@ describe("EnvCheckScreen", () => {
     expect(screen.getByTestId("env-start-button")).not.toBeDisabled();
     fireEvent.click(screen.getByTestId("env-start-button"));
     expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows で winget が無いとき wingetNotFound を表示し自動セットアップを無効化", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunMissing]),
+      getSetupSupport: vi
+        .fn()
+        .mockResolvedValue({ available: false, applicable: true }),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(screen.getByText(enT("env.wingetNotFound"))).toBeInTheDocument();
+    expect(screen.getByTestId("env-auto-setup-bun")).toBeDisabled();
+    expect(
+      screen.queryByText(enT("env.manualSetupOnly")),
+    ).not.toBeInTheDocument();
+  });
+
+  it("setup 情報の取得に失敗しても Windows 専用の手動セットアップ案内を出さない", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunMissing]),
+      getSetupSupport: vi.fn().mockRejectedValue(new Error("ipc failed")),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(
+      screen.queryByText(enT("env.manualSetupOnly")),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("env-auto-setup-bun")).not.toBeInTheDocument();
   });
 
   it("provider 未登録（Web相当）なら即座に onReady を呼ぶ", async () => {

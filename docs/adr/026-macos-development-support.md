@@ -19,15 +19,17 @@ Support macOS as a first-class development and source-build platform while keepi
 - CI verifies the desktop build chain on a pinned macOS arm64 runner in addition to the existing Windows Rust job, which is retained because it catches Windows-only dependency regressions.
 - Documentation and crate metadata state the macOS development path explicitly without promising a macOS installer.
 
+This amends the first-run prerequisite list recorded in ADR-020: that list is now host-OS dependent rather than always Bun and WebView2. ADR-020 stays accepted and its text is unchanged.
+
 Signing, notarization, updater signing keys and macOS installers remain out of scope and continue to be governed by ADR-017, ADR-019 and ADR-020. No existing accepted ADR is rewritten.
 
 ## Consequences
 
-- Mac contributors can build and run the desktop app from source via `bootstrap.sh --dev` or `pnpm --filter desktop tauri dev` without a signing certificate.
+- Mac contributors can build the desktop app from source with `scripts/bootstrap.sh` (full source build), or with `scripts/bootstrap.sh --dev`, which prepares dependencies, frontend and sidecar and then prints the `pnpm --filter desktop tauri dev` command to launch. The same dev command can be run directly. Neither needs a signing certificate.
 - No unsigned macOS artifact is published, so Gatekeeper is never involved; a packaged macOS app remains a future decision with its own ADR.
 - The shared first-run UI must treat its prerequisite list as OS-dependent and must not assume WebView2 exists on every desktop host.
 - CI gains one macOS job. Standard hosted runners are free for public repositories, though macOS runners queue and compile more slowly, so pull-request feedback may take longer.
-- Intel macOS CI is not covered because the pinned Bun runtime currently ships only a `darwin-arm64` asset.
+- Intel macOS is not supported yet: CI and `scripts/fetch-bun.mjs` cover only the pinned `darwin-arm64` Bun asset, so a source build on an Intel Mac fails at the bundled-Bun step.
 
 ## Related decisions
 
