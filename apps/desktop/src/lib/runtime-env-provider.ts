@@ -20,6 +20,7 @@ interface WingetStatus {
   available: boolean;
   version?: string;
   message: string;
+  applicable: boolean;
 }
 
 export const desktopRuntimeEnvProvider: RuntimeEnvProvider = {
@@ -36,5 +37,10 @@ export const desktopRuntimeEnvProvider: RuntimeEnvProvider = {
   isWingetAvailable: async () => {
     const status = await invoke<WingetStatus>("check_winget");
     return status.available;
+  },
+
+  isAutoSetupSupported: async () => {
+    const status = await invoke<WingetStatus>("check_winget");
+    return status.applicable;
   },
 };

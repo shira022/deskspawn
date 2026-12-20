@@ -46,10 +46,24 @@ pub struct RuntimeCheckItem {
     pub manual_url: String,
 }
 
-/// Check the two runtime prerequisites the first-run UI cares about.
+/// Build the prerequisite list for the current host.
+///
+/// WebView2 is a Windows-only runtime. Reporting it on macOS or Linux makes
+/// the first-run screen permanently incomplete because it can never be
+/// detected or installed there. Keeping the list OS-dependent also preserves
+/// the UI's `every(item.status == "ok")` readiness rule.
+fn runtime_check_items(is_windows: bool) -> Vec<RuntimeCheckItem> {
+    let mut items = vec![check_bun()];
+    if is_windows {
+        items.push(check_webview2());
+    }
+    items
+}
+
+/// Check the runtime prerequisites the first-run UI cares about on this host.
 #[tauri::command(async)]
 pub fn check_runtime_env() -> Result<Vec<RuntimeCheckItem>, String> {
-    Ok(vec![check_bun(), check_webview2()])
+    Ok(runtime_check_items(cfg!(target_os = "windows")))
 }
 
 /// Install a runtime prerequisite via winget without blocking the UI thread.
@@ -58,6 +72,12 @@ pub async fn install_runtime_prerequisite(
     app: tauri::AppHandle,
     kind: RuntimePrerequisite,
 ) -> Result<Vec<RuntimeCheckItem>, String> {
+    if !cfg!(target_os = "windows") {
+        return Err(
+            "Automatic setup is supported on Windows only. Install the runtime manually."
+                .to_string(),
+        );
+    }
     tauri::async_runtime::spawn_blocking(move || run_install(&app, &kind))
         .await
         .map_err(|e| format!("winget install task failed: {}", e))?
@@ -454,6 +474,21 @@ fn winget_link_candidate() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_check_items_on_windows_includes_webview2() {
+        let items = runtime_check_items(true);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "bun");
+        assert_eq!(items[1].id, "webview2");
+    }
+
+    #[test]
+    fn runtime_check_items_off_windows_excludes_webview2() {
+        let items = runtime_check_items(false);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "bun");
+    }
 
     #[test]
     fn parse_reg_pv_returns_the_registry_value() {

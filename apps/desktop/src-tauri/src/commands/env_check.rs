@@ -4,12 +4,15 @@ use std::process::Command;
 /// Check whether winget (Windows Package Manager) is available on this system.
 #[tauri::command]
 pub fn check_winget() -> Result<WingetStatus, String> {
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "windows") {
         return Ok(WingetStatus {
             available: false,
             version: None,
-            message: "winget is not available on macOS. Please install dependencies manually."
-                .to_string(),
+            message: format!(
+                "winget is not available on {}. Automatic setup is supported on Windows only.",
+                std::env::consts::OS
+            ),
+            applicable: false,
         });
     }
 
@@ -33,6 +36,7 @@ pub fn check_winget() -> Result<WingetStatus, String> {
                     available: true,
                     version: Some(version),
                     message: format!("winget found at: {}", winget_path),
+                    applicable: true,
                 });
             }
         }
@@ -45,6 +49,7 @@ pub fn check_winget() -> Result<WingetStatus, String> {
                 available: true,
                 version: Some(version),
                 message: "winget is available".to_string(),
+                applicable: true,
             });
         }
     }
@@ -53,6 +58,7 @@ pub fn check_winget() -> Result<WingetStatus, String> {
         available: false,
         version: None,
         message: "winget is not available. Install 'App Installer' from the Microsoft Store to enable automatic setup.".to_string(),
+        applicable: true,
     })
 }
 

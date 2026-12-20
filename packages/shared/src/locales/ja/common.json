@@ -144,6 +144,7 @@
     "manualInstall": "手動インストール",
     "autoSetup": "自動セットアップ",
     "autoSetupUnavailable": "自動セットアップを利用できません",
+    "manualSetupOnly": "自動セットアップは Windows のみで利用できます。上のリンクから不足しているツールを手動でインストールし、再チェックしてください。",
     "wingetNotFound": "Windows パッケージマネージャー（winget）が見つかりませんでした。",
     "howToInstallWinget": "winget を導入する方法：",
     "updateAppInstaller": "Microsoft Store で App Installer を更新する",

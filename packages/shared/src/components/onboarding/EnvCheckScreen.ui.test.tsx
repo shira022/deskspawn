@@ -89,6 +89,7 @@ function makeProvider(
     install: vi.fn().mockResolvedValue([bunOk, webviewOk]),
     subscribeProgress: vi.fn().mockResolvedValue(vi.fn()),
     isWingetAvailable: vi.fn().mockResolvedValue(true),
+    isAutoSetupSupported: vi.fn().mockResolvedValue(true),
     ...overrides,
   };
 }
@@ -185,6 +186,44 @@ describe("EnvCheckScreen", () => {
       vi.advanceTimersByTime(5000);
     });
     expect(onReady).not.toHaveBeenCalled();
+  });
+
+  it("Windows 以外では自動セットアップを出さず、不足時に手動案内を表示する", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunMissing]),
+      install: vi.fn(),
+      isWingetAvailable: vi.fn().mockResolvedValue(false),
+      isAutoSetupSupported: vi.fn().mockResolvedValue(false),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(screen.queryByTestId("env-item-webview2")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("env-auto-setup-bun")).not.toBeInTheDocument();
+    expect(screen.getByText(enT("env.manualSetupOnly"))).toBeInTheDocument();
+    expect(screen.getByTestId("env-start-button")).toBeDisabled();
+  });
+
+  it("Windows 以外で必要なツールが揃っていれば Start ボタンが有効", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunOk]),
+      isWingetAvailable: vi.fn().mockResolvedValue(false),
+      isAutoSetupSupported: vi.fn().mockResolvedValue(false),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(screen.getByTestId("env-start-button")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("env-start-button"));
+    expect(onReady).toHaveBeenCalledTimes(1);
   });
 
   it("provider 未登録（Web相当）なら即座に onReady を呼ぶ", async () => {

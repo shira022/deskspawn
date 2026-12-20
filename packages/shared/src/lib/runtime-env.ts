@@ -32,6 +32,8 @@ export interface RuntimeEnvProvider {
     cb: (progress: RuntimeInstallProgress) => void,
   ): Promise<() => void>;
   isWingetAvailable(): Promise<boolean>;
+  /** Whether winget-based auto setup applies to the current host at all. */
+  isAutoSetupSupported(): Promise<boolean>;
 }
 
 let provider: RuntimeEnvProvider | null = null;
