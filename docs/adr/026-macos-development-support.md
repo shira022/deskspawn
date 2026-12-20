@@ -1,0 +1,37 @@
+# ADR-026: Support macOS development without macOS distribution
+
+## Status
+
+proposed
+
+## Context
+
+DeskSpawn is distributed as a native Windows desktop app: an MSIX full package through the Microsoft Store (ADR-017) and unsigned installers on GitHub Releases. ADR-020 records that macOS distribution is unavailable because shipping an unsigned app would trip Gatekeeper and a signing certificate is out of scope. Building from source on macOS nevertheless already works: the Tauri configuration declares a macOS bundle target, the keychain crate is built with `apple-native`, and both the sidecar and the bundled Bun runtime can be produced for `aarch64-apple-darwin`.
+
+Two gaps make the repository *look* Windows-only to Mac contributors. The first-run environment check always evaluates the Windows-only WebView2 runtime, which can never be detected on macOS, so the Start button stays disabled and a fresh checkout cannot reach the main UI. CI has no macOS job, and documentation and metadata still describe the product as a Windows native app. None of this is a licensing constraint; it is a combination of a platform-specific first-run flow, missing CI coverage and stale wording.
+
+## Decision
+
+Support macOS as a first-class development and source-build platform while keeping distribution Windows-only.
+
+- The first-run environment check evaluates only prerequisites relevant to the host OS. Windows keeps WebView2 detection and winget-based auto setup; macOS and Linux report only Bun.
+- Automatic setup is exposed to the UI only where it is applicable; on other platforms the user gets a manual-install path instead of a disabled winget button.
+- CI verifies the desktop build chain on a pinned macOS arm64 runner in addition to the existing Windows Rust job, which is retained because it catches Windows-only dependency regressions.
+- Documentation and crate metadata state the macOS development path explicitly without promising a macOS installer.
+
+Signing, notarization, updater signing keys and macOS installers remain out of scope and continue to be governed by ADR-017, ADR-019 and ADR-020. No existing accepted ADR is rewritten.
+
+## Consequences
+
+- Mac contributors can build and run the desktop app from source via `bootstrap.sh --dev` or `pnpm --filter desktop tauri dev` without a signing certificate.
+- No unsigned macOS artifact is published, so Gatekeeper is never involved; a packaged macOS app remains a future decision with its own ADR.
+- The shared first-run UI must treat its prerequisite list as OS-dependent and must not assume WebView2 exists on every desktop host.
+- CI gains one macOS job. Standard hosted runners are free for public repositories, though macOS runners queue and compile more slowly, so pull-request feedback may take longer.
+- Intel macOS CI is not covered because the pinned Bun runtime currently ships only a `darwin-arm64` asset.
+
+## Related decisions
+
+- ADR-006: desktop revival and monorepo
+- ADR-017: Microsoft Store distribution (MSIX full package)
+- ADR-019: updater disabled until signing
+- ADR-020: bundled bun runtime and first-run environment check
