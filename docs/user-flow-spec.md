@@ -44,11 +44,11 @@ Main screen layout (verified):
 
 | Item | Value (this session) |
 |---|---|
-| Host | Windows 11 (WSL2 dev, host-direct verification) |
+| Host | Windows 11 (WSL2 dev, host-direct verification); macOS (source-build dev) |
 | Build | `cargo-tauri build --no-bundle` (production mode, serves `tauri.localhost`; `beforeBuildCommand` builds the frontend) |
 | Frontend | `pnpm --filter desktop build` → bundled into the exe |
 | Sidecar | bun-compiled `deskspawn-sidecar-x86_64-pc-windows-msvc.exe` |
-| AI provider | configured provider/model (key stored in Windows Credential Manager) |
+| AI provider | configured provider/model (key stored in the OS keychain) |
 | Sidecar port | `<port>` (dynamic; default ≈3009, falls back 3009→3010→… when taken) |
 | Preview | local Vite on `localhost:<port>` (dynamic; app switch moves it) |
 | CDP | `--remote-debugging-port=<port>` (dev/E2E only; WebView2 binds `::1`, portproxy v4tov6 for WSL access) |
@@ -427,7 +427,7 @@ Storage map (desktop):
 | Checkpoints | `~/deskspawn/apps/<app-id>/.deskspawn/checkpoints/<uuid>/` | real files |
 | AI config | `~/deskspawn/config/config.json` | JSON (`providers`, `lastProvider`, `currentApp`) |
 | Language / UI settings | `~/deskspawn/config/config.json` `settings` (desktop, Rust IPC `save_settings`/`load_settings`) / Web: localStorage (`SETTINGS_KEY`) | config.json on desktop; localStorage on web |
-| API keys | Windows Credential Manager | OS keychain (Rust IPC) |
+| API keys | OS keychain (Windows Credential Manager / macOS Keychain) | OS keychain (Rust IPC) |
 
 ### Development-only reset (E2E / spec verification)
 

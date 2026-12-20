@@ -44,7 +44,8 @@
 ## What is DeskSpawn?
 
 DeskSpawn is an **AI-powered app development platform** that runs as a
-**native desktop app** (Windows). Describe an app in natural language, and a
+**native desktop app** (Windows distribution; macOS is supported for development
+from source). Describe an app in natural language, and a
 **multi-agent AI pipeline** plans, writes, verifies, and iterates on the code.
 The result is saved as **real files on disk** and shown in a **fully local
 live preview** — no cloud runtime, no data leaving your machine.
@@ -63,10 +64,10 @@ with product details, downloads and documentation.
 
 ## ✨ Features
 
-- **🖥️ Desktop App** — native Windows app (Tauri v2)
+- **🖥️ Desktop App** — native app (Tauri v2; Windows distribution, macOS dev from source)
 - **📁 Real Files on Disk** — generated apps live at `~/deskspawn/apps/`, editable in any editor, backup by folder copy
 - **⚡ Fully Local Preview** — the sidecar starts a local Vite dev server on your real files; works offline
-- **🔑 OS Keychain Protection** — API keys are stored in the Windows Credential Manager, never in app files
+- **🔑 OS Keychain Protection** — API keys are stored in the OS keychain (Windows Credential Manager / macOS Keychain), never in app files
 - **🗄️ Full-Stack Generation** — optional React + Hono + bun:sqlite template with a real database (ADR-010)
 - **🧪 Automated Quality Loop** — generated apps ship with tests; the AI runs them and fixes until green (ADR-012)
 - **🤖 Multi-Agent Pipeline** — Triage → Planner → Coder → Verifier → Visual QA agents collaborate

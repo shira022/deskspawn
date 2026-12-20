@@ -38,12 +38,12 @@ that build (see ADR-017).
 
 | Component | Requirement |
 |-----------|-------------|
-| OS | **Windows 10** or **Windows 11** (Linux packages are also published) |
+| OS | **Windows 10** or **Windows 11** (Linux packages are also published). macOS is supported for development from source via the bootstrap script; no installer is published. |
 | WebView2 | Preinstalled on Windows 11; on Windows 10 it is installed automatically |
 | RAM | 4 GB minimum (8 GB recommended) |
 | Disk | ~200 MB for the app, plus space for your generated apps |
 | Network | Only needed for AI API calls (preview runs fully offline) |
-| OS keychain | **Required to store API keys** (Windows Credential Manager on Windows). The desktop app only writes keys to the OS keychain — it does not fall back to a plain-text file. |
+| OS keychain | **Required to store API keys** (Windows Credential Manager on Windows, Keychain on macOS). The desktop app only writes keys to the OS keychain — it does not fall back to a plain-text file. |
 
 > ⚠️ **The installers are unsigned.** Windows SmartScreen may show a warning on
 > first run — choose "More info" → "Run anyway" if you trust the source.
