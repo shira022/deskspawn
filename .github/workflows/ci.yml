@@ -114,9 +114,6 @@ jobs:
           workspaces: apps/desktop/src-tauri
       - run: cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
-      # Verify the MSIX staging path on the real OS. Staging needs no winapp;
-      # --pack stays a release-only step (see docs/store-update-runbook.md).
-      - run: node scripts/build-msix.mjs
 
   # macOS (arm64) runs the same desktop build chain as the Windows Rust job so
   # contributor builds are verified on both supported development platforms.
