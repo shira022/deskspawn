@@ -60,6 +60,15 @@ fn runtime_check_items(is_windows: bool) -> Vec<RuntimeCheckItem> {
     items
 }
 
+/// Whether winget-based automatic setup is applicable on the host.
+///
+/// winget ships with Windows only, so automatic setup is applicable there and
+/// nowhere else. Taking the platform as a parameter keeps this policy testable
+/// on every CI platform instead of tying the guard to a compile-time `cfg!`.
+fn auto_setup_applicable(is_windows: bool) -> bool {
+    is_windows
+}
+
 /// Check the runtime prerequisites the first-run UI cares about on this host.
 #[tauri::command(async)]
 pub fn check_runtime_env() -> Result<Vec<RuntimeCheckItem>, String> {
@@ -72,7 +81,7 @@ pub async fn install_runtime_prerequisite(
     app: tauri::AppHandle,
     kind: RuntimePrerequisite,
 ) -> Result<Vec<RuntimeCheckItem>, String> {
-    if !cfg!(target_os = "windows") {
+    if !auto_setup_applicable(cfg!(target_os = "windows")) {
         return Err(
             "Automatic setup is supported on Windows only. Install the runtime manually."
                 .to_string(),
@@ -488,6 +497,12 @@ mod tests {
         let items = runtime_check_items(false);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "bun");
+    }
+
+    #[test]
+    fn auto_setup_applicable_only_on_windows() {
+        assert!(auto_setup_applicable(true));
+        assert!(!auto_setup_applicable(false));
     }
 
     #[test]

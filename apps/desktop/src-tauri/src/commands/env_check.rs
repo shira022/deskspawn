@@ -160,7 +160,10 @@ mod tests {
 
 #[cfg(test)]
 mod winget_tests {
-    use super::*;
+    // Scoped import: on Windows the only test in this module is compiled out,
+    // so a glob import would be unused and fail `clippy -D warnings`.
+    #[cfg(not(target_os = "windows"))]
+    use super::check_winget;
 
     #[cfg(not(target_os = "windows"))]
     #[test]
