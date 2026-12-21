@@ -230,6 +230,9 @@ pub struct WingetStatus {
     pub available: bool,
     pub version: Option<String>,
     pub message: String,
+    /// Whether winget-based auto setup applies to this host at all.
+    /// False on non-Windows platforms, where the UI offers manual setup instead.
+    pub applicable: bool,
 }
 
 // ── File Info ─────────────────────────────────────────────────────────────────

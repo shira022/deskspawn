@@ -144,6 +144,7 @@
     "manualInstall": "Manual Install",
     "autoSetup": "Auto Setup",
     "autoSetupUnavailable": "Auto setup is not available",
+    "manualSetupOnly": "Automatic setup is available on Windows only. Install the missing tools manually using the links above, then re-check.",
     "wingetNotFound": "Windows Package Manager (winget) was not found.",
     "howToInstallWinget": "How to install winget:",
     "updateAppInstaller": "Update App Installer from Microsoft Store",

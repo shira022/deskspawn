@@ -3,6 +3,10 @@
 ## Status
 accepted (implements ADR-011 and changes the first-run deployment approach to "use the bundled binary directly")
 
+> Cross-reference only — this decision is unchanged: the first-run prerequisite list is now host-OS dependent
+> (Bun on every platform, WebView2 on Windows only). See ADR-026 for the platform-aware check and the
+> Windows-only automatic-setup guard.
+
 > The implementation lands in parts. Of this ADR, **items 1 and 2 (bundling and resolution order) are in a preceding PR**,
 > and **items 3 and 4 (first-run environment check UI and restricted IPC) are in a follow-up PR**.
 

@@ -79,7 +79,7 @@ deskspawn/
   chat history in SQLite with schema v2 (ADR-013): `chat_messages`
   (`client_id TEXT UNIQUE` + `payload TEXT` holding the full message JSON),
   saved atomically via `save_chat_messages` (whole-table replace).
-- **API keys**: OS keychain (Windows Credential Manager) via Rust IPC.
+- **API keys**: OS keychain (Windows Credential Manager / macOS Keychain) via Rust IPC.
 - **Browser app**: retired. IndexedDB/OPFS paths no longer ship; `apps/web` is
   a static marketing site.
 
