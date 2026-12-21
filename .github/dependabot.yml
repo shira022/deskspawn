@@ -56,6 +56,12 @@ updates:
       - dependency-name: "vite"
         versions:
           - "8.x"
+      # @vitejs/plugin-react 6.x requires the unexported `vite/internal` subpath.
+      # vite 7.3.8 does not export it, so builds and tests fail (measured in PR #248).
+      # Remove this ignore when plugin-react stops requiring it or vite exports it.
+      - dependency-name: "@vitejs/plugin-react"
+        versions:
+          - "6.x"
       # vitest 5 は上流（jest-dom 側）の対応待ち。
       - dependency-name: "vitest"
         versions:
