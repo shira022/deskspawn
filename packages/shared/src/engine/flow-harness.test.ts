@@ -39,7 +39,7 @@ import {
 import { runFlowTest } from "./tool-executors";
 import type { FlowTestInput } from "./tools";
 
-const PREVIEW_ORIGIN = "http://localhost:5174";
+const PREVIEW_ORIGIN = "https://localhost:5174";
 const input: FlowTestInput = {
   steps: [{ action: "click", target: "#add" }],
   assertions: [{ label: "one row", kind: "count", selector: ".row", expected: 1 }],
