@@ -85,6 +85,13 @@ Candidates that were rejected:
    so it can observe a request and post a forged `flow-result` itself. This cannot be prevented in-page;
    the flow gate is an honest signal for cooperative generated apps, not a defence against adversarial
    generated code. ADR-023's rule that model output never becomes executed test code still holds.
+7. **`not-blank` honours its selector and boolean expectation in both execution paths.** With a selector it
+   reads the trimmed `value` of an `input`/`textarea`/`select` or the element's `textContent`, fails with
+   `actual: undefined` when the element is missing, and treats `expected: false` as requiring an empty value
+   (omitted/true requires non-empty); without a selector it keeps reading the document body. The pipeline
+   summary gives the runtime flow verdict (`current` / `failed`) precedence over the tool-error notice,
+   appending the tool-error line as a secondary line when tool steps errored. An empty or `about:blank`
+   iframe `src` yields `preview iframe not available`, never a same-origin pass/fail.
 
 ## Consequences
 

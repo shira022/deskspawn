@@ -159,6 +159,78 @@ describe("runFlowTestViaPostMessage", () => {
     expect((await promise).ran).toBe(true);
   });
 
+  it("drops a boolean expected from non-not-blank assertions in the request", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+    const criteria: FlowTestInput = {
+      steps: [{ action: "click", target: "#add" }],
+      assertions: [
+        { label: "one row", kind: "count", selector: ".row", expected: true },
+        { label: "field cleared", kind: "not-blank", selector: "#amount", expected: false },
+      ],
+    };
+
+    const promise = runFlowTestViaPostMessage(iframe, criteria, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
+    const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
+    expect(request.assertions[0]).toEqual({ label: "one row", kind: "count", selector: ".row" });
+    expect(request.assertions[0]).not.toHaveProperty("expected");
+    expect(request.assertions[1].expected).toBe(false);
+
+    dispatchReply(iframe, request.id, PREVIEW_ORIGIN);
+    expect((await promise).ran).toBe(true);
+  });
+
+  it("strips a boolean actual and drops a boolean expected on non-not-blank results", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
+    const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
+
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, {
+      results: [
+        { label: "one row", kind: "count", expected: true, actual: true, passed: true },
+        { label: "field cleared", kind: "not-blank", expected: false, actual: false, passed: true },
+      ],
+    });
+    const result = await promise;
+    expect(result.results[0]).toEqual({ label: "one row", kind: "count", passed: true });
+    expect(result.results[0].expected).toBeUndefined();
+    expect(result.results[0].actual).toBeUndefined();
+    expect(result.results[1]).toEqual({
+      label: "field cleared", kind: "not-blank", expected: false, passed: true,
+    });
+    expect(result.results[1].actual).toBeUndefined();
+  });
+
+  it("passes a boolean expected through the request and reply sanitizers for not-blank", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+    const criteria: FlowTestInput = {
+      steps: [{ action: "type", target: "#amount", value: "" }],
+      assertions: [
+        { label: "field cleared", kind: "not-blank", selector: "#amount", expected: false },
+      ],
+    };
+
+    const promise = runFlowTestViaPostMessage(iframe, criteria, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
+    const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
+    expect(request.assertions[0].expected).toBe(false);
+
+    dispatchReply(iframe, request.id, PREVIEW_ORIGIN, {
+      results: [
+        { label: "field cleared", kind: "not-blank", expected: false, actual: "", passed: true },
+      ],
+    });
+    const result = await promise;
+    expect(result.results).toEqual([
+      { label: "field cleared", kind: "not-blank", expected: false, actual: "", passed: true },
+    ]);
+  });
+
   it("ignores replies from a different origin or a different source window and times out", async () => {
     vi.useFakeTimers();
     const iframe = mountIframe();

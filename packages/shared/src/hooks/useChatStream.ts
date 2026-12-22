@@ -440,6 +440,13 @@ export function summarizePipelineResult(
   if (simpleMode) {
     const parts: string[] = [];
     const isJa = language === "ja";
+    const stepErrorLine = isJa
+      ? stepErrorTools.length > 0
+        ? `ℹ️ **ステータス**: 生成中に次のツールでエラーが発生しました: ${stepErrorTools.join(', ')}（生成は完了しました）。\n`
+        : `ℹ️ **ステータス**: 生成中に ${stepErrorCount} 件のツールエラーがありましたが、生成は完了しました。\n`
+      : stepErrorTools.length > 0
+        ? `ℹ️ **Status**: Tool errors occurred during generation: ${stepErrorTools.join(', ')} (the generation completed).\n`
+        : `ℹ️ **Status**: ${stepErrorCount} tool error(s) occurred during generation, but the generation completed.\n`;
 
     if (isJa) {
       parts.push("## 生成完了\n");
@@ -464,14 +471,12 @@ export function summarizePipelineResult(
         for (const failure of flowFailures) {
           parts.push(`- ${failure}\n`);
         }
-      } else if (hasStepErrors) {
-        parts.push(
-          stepErrorTools.length > 0
-            ? `ℹ️ **ステータス**: 生成中に次のツールでエラーが発生しました: ${stepErrorTools.join(', ')}（生成は完了しました）。\n`
-            : `ℹ️ **ステータス**: 生成中に ${stepErrorCount} 件のツールエラーがありましたが、生成は完了しました。\n`,
-        );
+        if (hasStepErrors) parts.push(stepErrorLine);
       } else if (flowVerdict === 'current') {
         parts.push("✅ **ステータス**: 正常に生成されました\n");
+        if (hasStepErrors) parts.push(stepErrorLine);
+      } else if (hasStepErrors) {
+        parts.push(stepErrorLine);
       } else {
         parts.push("⚠️ **ステータス**: 生成完了（動作未検証）— 画面の表示確認のみで、ボタン操作などの動作は検証していません。\n");
       }
@@ -515,14 +520,12 @@ export function summarizePipelineResult(
         for (const failure of flowFailures) {
           parts.push(`- ${failure}\n`);
         }
-      } else if (hasStepErrors) {
-        parts.push(
-          stepErrorTools.length > 0
-            ? `ℹ️ **Status**: Tool errors occurred during generation: ${stepErrorTools.join(', ')} (the generation completed).\n`
-            : `ℹ️ **Status**: ${stepErrorCount} tool error(s) occurred during generation, but the generation completed.\n`,
-        );
+        if (hasStepErrors) parts.push(stepErrorLine);
       } else if (flowVerdict === 'current') {
         parts.push("✅ **Status**: Generated successfully\n");
+        if (hasStepErrors) parts.push(stepErrorLine);
+      } else if (hasStepErrors) {
+        parts.push(stepErrorLine);
       } else {
         parts.push("⚠️ **Status**: Generated — runtime behaviour not verified (only the rendered screen was checked).\n");
       }

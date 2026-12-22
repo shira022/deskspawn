@@ -31,3 +31,20 @@
   page reloads (`sessionStorage` as well as memory).
 - The parent-origin allowlist must not include the preview dev-server port band (5174..5179) — a generated
   app on one of those ports would otherwise be a trusted parent.
+
+## What only the on-device run exposed (unit tests had all passed)
+
+- `not-blank` ignored its `selector` and always read `document.body.innerText`, so an assertion meant for
+  one field reported the whole page and always passed. A fixed-harness assertion must read `el.value` for
+  input/textarea/select, `el.textContent` otherwise, and fail when the selector matches nothing.
+- The planner naturally emits `{ kind: "not-blank", expected: false }` to mean "this field becomes empty".
+  Support the boolean for `not-blank` only — and keep the shared Zod schema, the bridge payload sanitizer
+  and the sidecar validator in agreement on that restriction. A mismatch does not fail loudly: the sidecar
+  rejects the whole request and the desktop flow test stalls for the full 15 s timeout.
+- In `summarizePipelineResult`, the `hasStepErrors` branch sat before `flowVerdict === 'current'`, so a
+  passing runtime gate was hidden behind a harmless `read_file` step error. Show the runtime verdict first
+  and append the tool-error line as secondary information.
+- End-to-end verification needs a real generation at 標準 tier (planner emits acceptance). Use the tier
+  selector (オート → 標準); オート classifies small prompts as 基本, which has no planner and therefore no
+  gate. Attach a passive `message` listener in the shell over CDP to observe `flow-result` traffic without
+  touching the app code.

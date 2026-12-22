@@ -137,12 +137,25 @@ const FlowStepSchema = z.object({
   value: z.string().optional().describe('Text to type; action="type" only'),
 });
 
-const FlowAssertionSchema = z.object({
-  label: z.string().describe('Short human-readable name, used in reports'),
-  kind: z.enum(['count', 'text-contains', 'sum', 'not-blank']),
-  selector: z.string().optional().describe('CSS selector the assertion reads'),
-  expected: z.union([z.string(), z.number()]).optional(),
-});
+const FlowAssertionSchema = z
+  .object({
+    label: z.string().describe('Short human-readable name, used in reports'),
+    kind: z.enum(['count', 'text-contains', 'sum', 'not-blank']),
+    selector: z.string().optional().describe('CSS selector the assertion reads'),
+    expected: z
+      .union([z.string(), z.number(), z.boolean()])
+      .optional()
+      .describe('For not-blank, false requires the field to be empty, omitted requires non-empty.'),
+  })
+  .superRefine((a, ctx) => {
+    if (typeof a.expected === 'boolean' && a.kind !== 'not-blank') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expected'],
+        message: 'Boolean expected is only valid for not-blank assertions',
+      });
+    }
+  });
 
 export const FlowTestInputSchema = z.object({
   steps: z.array(FlowStepSchema).min(1).max(10),

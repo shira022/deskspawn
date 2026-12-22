@@ -627,4 +627,54 @@ describe("useChatStream — runtime flow gate wiring", () => {
     expect(m.runFlowTest).toHaveBeenCalledWith(criteria);
     expect(botMessage().content).toContain("one row");
   });
+
+  it("flowVerdict: 'current' とツールエラー → 成功行とツールエラー行の両方を出す", async () => {
+    m.readFile.mockRejectedValue(new Error("ENOENT: no such file"));
+
+    await runGeneration();
+
+    const content = botMessage().content;
+    expect(content).toContain("✅ **ステータス**: 正常に生成されました");
+    expect(content).toContain("生成中に次のツールでエラーが発生しました: read_file");
+    expect(content.indexOf("✅ **ステータス**: 正常に生成されました")).toBeLessThan(
+      content.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
+  });
+
+  it("flowVerdict: 'failed' とツールエラー → 失敗行・箇条書き・ツールエラー行の順に出す", async () => {
+    m.readFile.mockRejectedValue(new Error("ENOENT: no such file"));
+    m.runWithTriage.mockImplementation(async (...args: unknown[]) => {
+      const result = await (pipelineSuccess as (...rest: unknown[]) => Promise<Record<string, unknown>>)(...args);
+      return { ...result, flowVerdict: "failed", flowFailures: ["one row", "amount filled"] };
+    });
+
+    await runGeneration();
+
+    const content = botMessage().content;
+    expect(content).toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+    expect(content).toContain("- one row");
+    expect(content).toContain("- amount filled");
+    expect(content).toContain("生成中に次のツールでエラーが発生しました: read_file");
+    expect(content.indexOf("❌ **ステータス**: 生成完了（動作検証に失敗）")).toBeLessThan(
+      content.indexOf("- one row"),
+    );
+    expect(content.indexOf("- amount filled")).toBeLessThan(
+      content.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
+  });
+
+  it("flowVerdict: 'not-run' とツールエラー → 従来どおりツールエラー行のみ", async () => {
+    m.readFile.mockRejectedValue(new Error("ENOENT: no such file"));
+    m.runWithTriage.mockImplementation(async (...args: unknown[]) => {
+      const result = await (pipelineSuccess as (...rest: unknown[]) => Promise<Record<string, unknown>>)(...args);
+      return { ...result, flowVerdict: "not-run" };
+    });
+
+    await runGeneration();
+
+    const content = botMessage().content;
+    expect(content).toContain("生成中に次のツールでエラーが発生しました: read_file");
+    expect(content).not.toContain("✅ **ステータス**: 正常に生成されました");
+    expect(content).not.toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+  });
 });

@@ -3,7 +3,7 @@ import type { FlowAssertion, FlowStep, FlowTestInput } from "./tools";
 export interface FlowAssertionResult {
   label: string;
   kind: 'count' | 'text-contains' | 'sum' | 'not-blank';
-  expected?: string | number;
+  expected?: string | number | boolean;
   actual?: string | number;
   passed: boolean;
 }
@@ -44,10 +44,24 @@ function clampString(value: unknown): string {
   return typeof value === 'string' ? value.slice(0, FLOW_MAX_STRING_LENGTH) : '';
 }
 
-function sanitizeScalar(value: unknown): string | number | undefined {
+function sanitizeScalar(value: unknown): string | number | boolean | undefined {
+  if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (typeof value === 'string') return clampString(value);
   return undefined;
+}
+
+function sanitizeActual(value: unknown): string | number | undefined {
+  const scalar = sanitizeScalar(value);
+  return typeof scalar === 'boolean' ? undefined : scalar;
+}
+
+function sanitizeExpected(
+  value: unknown,
+  kind: FlowAssertionResult['kind'],
+): string | number | boolean | undefined {
+  const scalar = sanitizeScalar(value);
+  return typeof scalar === 'boolean' && kind !== 'not-blank' ? undefined : scalar;
 }
 
 function sanitizeStrings(raw: unknown): string[] {
@@ -66,8 +80,8 @@ function sanitizeResults(raw: unknown): FlowAssertionResult[] {
     results.push({
       label: clampString(r.label),
       kind: r.kind as FlowAssertionResult['kind'],
-      expected: sanitizeScalar(r.expected),
-      actual: sanitizeScalar(r.actual),
+      expected: sanitizeExpected(r.expected, r.kind as FlowAssertionResult['kind']),
+      actual: sanitizeActual(r.actual),
       passed: r.passed,
     });
   }
@@ -92,7 +106,7 @@ function sanitizeAssertions(assertions: FlowAssertion[]): FlowAssertion[] {
       kind: assertion.kind,
     };
     if (assertion.selector !== undefined) clean.selector = clampString(assertion.selector);
-    const expected = sanitizeScalar(assertion.expected);
+    const expected = sanitizeExpected(assertion.expected, assertion.kind);
     if (expected !== undefined) clean.expected = expected;
     return clean;
   });

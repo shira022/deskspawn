@@ -976,9 +976,20 @@ export function evaluateFlowAssertion(doc: Document, a: FlowAssertion): FlowAsse
       return { ...base, actual, passed: Number.isFinite(expected) && Math.abs(actual - expected) <= 0.01 };
     }
     case 'not-blank': {
-      const body = doc.body;
-      const text = (body?.innerText ?? body?.textContent ?? '').trim();
-      return { ...base, actual: text, passed: text.length > 0 };
+      let raw: string;
+      if (a.selector !== undefined) {
+        const el = safeQuery(doc, a.selector);
+        if (!el) return { ...base, actual: undefined, passed: false };
+        const tag = el.tagName.toLowerCase();
+        raw = tag === 'input' || tag === 'textarea' || tag === 'select'
+          ? String((el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value ?? '')
+          : (el.textContent ?? '');
+      } else {
+        const body = doc.body;
+        raw = body?.innerText ?? body?.textContent ?? '';
+      }
+      const trimmed = raw.trim();
+      return { ...base, actual: trimmed, passed: (trimmed.length > 0) === (a.expected !== false) };
     }
   }
 }
@@ -1029,14 +1040,15 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
   const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
   if (!iframe) return unavailable;
 
+  const src = iframe.src;
+  if (!src || src === 'about:blank') return unavailable;
+
   const desktop = isDesktopEnv();
-  let sameOrigin = !iframe.src;
-  if (iframe.src) {
-    try {
-      sameOrigin = new URL(iframe.src).origin === window.location.origin;
-    } catch {
-      sameOrigin = false;
-    }
+  let sameOrigin: boolean;
+  try {
+    sameOrigin = new URL(src).origin === window.location.origin;
+  } catch {
+    sameOrigin = false;
   }
   if (!sameOrigin) {
     return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;

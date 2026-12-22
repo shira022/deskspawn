@@ -1051,6 +1051,116 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     ]);
   });
 
+  it("mirrors not-blank selector/value and expected: false semantics", async () => {
+    const input = fakeElement("input", { attrs: { "data-testid": "amount-input" }, value: "" });
+    const h = createHarness([input, fakeElement("p", { text: "receipt", attrs: { id: "receipt" } })]);
+
+    h.emit(req("not-blank-filled", {
+      steps: [{ action: "type", target: "[data-testid='amount-input']", value: "1200" }],
+      assertions: [
+        { label: "amount filled", kind: "not-blank", selector: "[data-testid='amount-input']" },
+        { label: "receipt text", kind: "not-blank", selector: "#receipt" },
+        { label: "missing field", kind: "not-blank", selector: "#absent" },
+      ],
+    }));
+    const first = await waitForReply(h.replies, 1);
+    expect(first).toMatchObject({ passed: false, failures: ["missing field"] });
+    expect(first.results).toEqual([
+      { label: "amount filled", kind: "not-blank", expected: undefined, actual: "1200", passed: true },
+      { label: "receipt text", kind: "not-blank", expected: undefined, actual: "receipt", passed: true },
+      { label: "missing field", kind: "not-blank", expected: undefined, actual: undefined, passed: false },
+    ]);
+
+    h.emit(req("not-blank-emptied", {
+      steps: [{ action: "type", target: "[data-testid='amount-input']", value: "" }],
+      assertions: [
+        { label: "amount cleared", kind: "not-blank", selector: "[data-testid='amount-input']", expected: false },
+        { label: "receipt not empty", kind: "not-blank", selector: "#receipt", expected: false },
+      ],
+    }));
+    const second = await waitForReply(h.replies, 2);
+    expect(second).toMatchObject({ passed: false, failures: ["receipt not empty"] });
+    expect(second.results).toEqual([
+      { label: "amount cleared", kind: "not-blank", expected: false, actual: "", passed: true },
+      { label: "receipt not empty", kind: "not-blank", expected: false, actual: "receipt", passed: false },
+    ]);
+  });
+
+  it("mirrors not-blank textarea values and null parity", async () => {
+    const textarea = fakeElement("textarea", { attrs: { id: "notes" }, value: "" });
+    const h = createHarness([textarea]);
+
+    h.emit(req("textarea-empty", {
+      assertions: [
+        { label: "notes empty", kind: "not-blank", selector: "#notes", expected: false },
+      ],
+    }));
+    const first = await waitForReply(h.replies, 1);
+    expect(first.results).toEqual([
+      { label: "notes empty", kind: "not-blank", expected: false, actual: "", passed: true },
+    ]);
+
+    textarea.value = "hello";
+    h.emit(req("textarea-filled", {
+      assertions: [
+        { label: "notes filled", kind: "not-blank", selector: "#notes" },
+      ],
+    }));
+    const second = await waitForReply(h.replies, 2);
+    expect(second.results).toEqual([
+      { label: "notes filled", kind: "not-blank", expected: undefined, actual: "hello", passed: true },
+    ]);
+
+    const nullTextarea = fakeElement("textarea", { attrs: { id: "null-notes" } });
+    const nullText = fakeElement("p", { attrs: { id: "null-text" }, text: null as unknown as string });
+    const h2 = createHarness([nullTextarea, nullText]);
+    h2.emit(req("null-values", {
+      assertions: [
+        { label: "null value", kind: "not-blank", selector: "#null-notes", expected: false },
+        { label: "null text", kind: "not-blank", selector: "#null-text", expected: false },
+      ],
+    }));
+    const third = await waitForReply(h2.replies, 1);
+    expect(third.results).toEqual([
+      { label: "null value", kind: "not-blank", expected: false, actual: "", passed: true },
+      { label: "null text", kind: "not-blank", expected: false, actual: "", passed: true },
+    ]);
+  });
+
+  it("fails a missing element even when expected is false", async () => {
+    const h = createHarness([]);
+    h.emit(req("missing-expected-false", {
+      assertions: [
+        { label: "missing field", kind: "not-blank", selector: "#absent", expected: false },
+      ],
+    }));
+    const reply = await waitForReply(h.replies, 1);
+    expect(reply).toMatchObject({ passed: false, failures: ["missing field"] });
+    expect(reply.results).toEqual([
+      { label: "missing field", kind: "not-blank", expected: false, actual: undefined, passed: false },
+    ]);
+  });
+
+  it("rejects a boolean expected on a non-not-blank assertion", async () => {
+    const h = createHarness([]);
+    h.emit(req("boolean-on-count", {
+      assertions: [{ label: "bad", kind: "count", selector: "#x", expected: false }],
+    }));
+    h.emit(req("boolean-on-text", {
+      assertions: [{ label: "bad", kind: "text-contains", selector: "#x", expected: true }],
+    }));
+    h.emit(req("boolean-on-sum", {
+      assertions: [{ label: "bad", kind: "sum", selector: "#x", expected: false }],
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(h.replies).toHaveLength(0);
+
+    h.emit(req("valid-boolean", {
+      assertions: [{ label: "blank", kind: "not-blank", selector: "#x", expected: false }],
+    }));
+    expect(await waitForReply(h.replies, 1)).toMatchObject({ id: "valid-boolean", ran: true });
+  });
+
   it("prefers exact text= matches and ignores an empty text= label", async () => {
     const exact = fakeElement("button", { text: "Save" });
     const partial = fakeElement("button", { text: "Save entry" });

@@ -1502,6 +1502,24 @@ describe("extractAcceptance", () => {
     })).toBeNull();
   });
 
+  it("accepts a boolean expected only for not-blank assertions", () => {
+    const cleared = {
+      steps: [{ action: "type", target: "input[name='amount']", value: "" }],
+      assertions: [{ label: "amount empty", kind: "not-blank", selector: "input[name='amount']", expected: false }],
+    };
+    expect(extractAcceptance({ acceptance: cleared })).toEqual(cleared);
+
+    expect(extractAcceptance({
+      acceptance: {
+        ...valid,
+        assertions: [{ label: "one row", kind: "count", selector: "[data-testid='row']", expected: true }],
+      },
+    })).toEqual({
+      ...valid,
+      assertions: [{ label: "one row", kind: "count", selector: "[data-testid='row']" }],
+    });
+  });
+
   it("rejects acceptance that exceeds the tool schema step or assertion bounds", () => {
     const manySteps = Array.from({ length: 11 }, (_, i) => ({
       action: "click", target: `button[data-i='${i}']`,

@@ -279,6 +279,27 @@ describe("tools", () => {
         assertions: [{ label: "x", kind: "equals", selector: "p", expected: "x" }],
       }).success).toBe(false);
     });
+
+    it("accepts a boolean expected for not-blank assertions", () => {
+      const result = params(runFlowTestTool).safeParse({
+        ...validInput,
+        assertions: [
+          { label: "amount cleared", kind: "not-blank", selector: "input[name='amount']", expected: false },
+        ],
+      });
+      expect(result.success).toBe(true);
+    });
+
+    it("rejects a boolean expected on count assertions", () => {
+      const result = params(runFlowTestTool).safeParse({
+        ...validInput,
+        assertions: [{ label: "one row", kind: "count", selector: "[data-testid='row']", expected: true }],
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues[0].path).toEqual(["assertions", 0, "expected"]);
+      }
+    });
   });
 
   describe("tool descriptions are informative", () => {

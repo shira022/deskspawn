@@ -118,7 +118,9 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
     if (!isValidString(a.label)) return false;
     if (a.selector !== undefined && !isValidString(a.selector)) return false;
     if (a.expected !== undefined) {
-      if (typeof a.expected === 'number') {
+      if (typeof a.expected === 'boolean') {
+        if (a.kind !== 'not-blank') return false;
+      } else if (typeof a.expected === 'number') {
         if (!isFinite(a.expected)) return false;
       } else if (!isValidString(a.expected)) {
         return false;
@@ -207,9 +209,20 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
         return assertionResult(base, total, isFinite(expected) && Math.abs(total - expected) <= 0.01);
       }
       case 'not-blank': {
-        var body = doc.body;
-        var text = body && (body.innerText !== undefined ? body.innerText : body.textContent) || '';
-        return assertionResult(base, text.trim(), text.trim().length > 0);
+        var raw;
+        if (a.selector !== undefined) {
+          var el = safeQuery(doc, a.selector);
+          if (!el) return assertionResult(base, undefined, false);
+          var tag = el.tagName.toLowerCase();
+          raw = tag === 'input' || tag === 'textarea' || tag === 'select'
+            ? (el.value != null ? String(el.value) : '')
+            : (el.textContent != null ? el.textContent : '');
+        } else {
+          var body = doc.body;
+          raw = body && (body.innerText != null ? body.innerText : (body.textContent || '')) || '';
+        }
+        var trimmed = String(raw).trim();
+        return assertionResult(base, trimmed, (trimmed.length > 0) === (a.expected !== false));
       }
       default:
         return assertionResult(base, undefined, false);
