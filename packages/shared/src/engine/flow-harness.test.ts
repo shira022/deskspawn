@@ -21,6 +21,8 @@ vi.mock("html2canvas", () => ({ default: vi.fn() }));
 vi.mock("pixelmatch", () => ({ default: vi.fn() }));
 
 import {
+  FLOW_ASSERTION_LIMIT,
+  FLOW_HARNESS_BUSY_NOTE,
   FLOW_HARNESS_NO_RESPONSE_NOTE,
   FLOW_HARNESS_ORIGIN_SOURCE,
   FLOW_HARNESS_REQUEST_TYPE,
@@ -29,6 +31,7 @@ import {
   FLOW_HARNESS_URL_PATH,
   FLOW_IFRAME_UNAVAILABLE_NOTE,
   FLOW_MAX_STRING_LENGTH,
+  FLOW_PAYLOAD_REJECTED_NOTE,
   FLOW_STEP_LIMIT,
   runFlowTestViaPostMessage,
   type FlowPostMessageRequest,
@@ -312,8 +315,71 @@ describe("runFlowTestViaPostMessage", () => {
     expect(messageAdds).toHaveLength(1);
     expect(messageRemoves).toHaveLength(1);
     expect(messageRemoves[0][1]).toBe(messageAdds[0][1]);
+  });
 
-    expect(() => dispatchReply(iframe, id, PREVIEW_ORIGIN)).not.toThrow();
+  it("ignores a busy reply and resolves on the later real reply with the same id", async () => {
+    vi.useFakeTimers();
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 60 });
+    await vi.advanceTimersByTimeAsync(0);
+    const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
+
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, {
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: [FLOW_HARNESS_BUSY_NOTE],
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    let settled = false;
+    void promise.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, { passed: true });
+    const result = await promise;
+    expect(result).toMatchObject({ ran: true, passed: true, notes: ["ok"] });
+  });
+
+  it("rejects invalid payloads immediately without posting", async () => {
+    vi.useFakeTimers();
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const tooManySteps: FlowTestInput = {
+      steps: Array.from({ length: FLOW_STEP_LIMIT + 1 }, () => ({ action: "click", target: "#a" })),
+      assertions: [],
+    };
+    const tooManyAssertions: FlowTestInput = {
+      steps: [],
+      assertions: Array.from({ length: FLOW_ASSERTION_LIMIT + 1 }, () => ({ label: "x", kind: "not-blank" })),
+    };
+    const invalidAction = {
+      steps: [{ action: "drag", target: "#a" }],
+      assertions: [],
+    } as unknown as FlowTestInput;
+    const invalidKind = {
+      steps: [],
+      assertions: [{ label: "x", kind: "regex" }],
+    } as unknown as FlowTestInput;
+
+    const expected = {
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: [FLOW_PAYLOAD_REJECTED_NOTE],
+    };
+    expect(await runFlowTestViaPostMessage(iframe, tooManySteps)).toEqual(expected);
+    expect(await runFlowTestViaPostMessage(iframe, tooManyAssertions)).toEqual(expected);
+    expect(await runFlowTestViaPostMessage(iframe, invalidAction)).toEqual(expected);
+    expect(await runFlowTestViaPostMessage(iframe, invalidKind)).toEqual(expected);
+    expect(postSpy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(postSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -328,8 +394,20 @@ describe("protocol-constant parity", () => {
     expect(sidecarSource).toContain(FLOW_HARNESS_RESULT_SOURCE);
     expect(sidecarSource).toContain(FLOW_HARNESS_REQUEST_TYPE);
     expect(sidecarSource).toContain(FLOW_HARNESS_RESULT_TYPE);
-    expect(sidecarSource).toContain(`MAX_STEPS = ${FLOW_STEP_LIMIT}`);
-    expect(sidecarSource).toContain(`MAX_STRING_LENGTH = ${FLOW_MAX_STRING_LENGTH}`);
+    expect(sidecarSource).toMatch(/MAX_STEPS\s*=\s*10/);
+    expect(sidecarSource).toMatch(/MAX_ASSERTIONS\s*=\s*10/);
+    expect(sidecarSource).toMatch(/MAX_STRING_LENGTH\s*=\s*500/);
+    expect(sidecarSource).toMatch(/['"]deskspawn-shell['"]/);
+    expect(sidecarSource).toMatch(/['"]flow-request['"]/);
+    expect(sidecarSource).toMatch(/['"]flow-result['"]/);
+
+    const allowlistBlock = /FLOW_HARNESS_ALLOWED_ORIGINS[\s\S]*?=\s*\[([^\]]*)\]/.exec(sidecarSource)?.[1] ?? "";
+    const origins = [...allowlistBlock.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    expect(origins.length).toBeGreaterThan(0);
+    for (const origin of origins) {
+      const port = Number(new URL(origin).port);
+      expect(port < 5174 || port > 5179).toBe(true);
+    }
   });
 });
 

@@ -499,7 +499,11 @@ if (!AUTH_TOKEN) {
 
 // CORS: DeskSpawn の WebView / 開発サーバー オリジンのみ許可。
 // 任意オリジン許可（cors() デフォルト）はブラウザタブ攻撃を許すため禁止。
-const ALLOWED_ORIGINS: string[] = [...FLOW_HARNESS_ALLOWED_ORIGINS];
+const ALLOWED_ORIGINS: string[] = [
+  ...FLOW_HARNESS_ALLOWED_ORIGINS,
+  'http://localhost:5178',
+  'http://127.0.0.1:5178',
+];
 app.use(cors({ origin: ALLOWED_ORIGINS }));
 
 // 認証ミドルウェア: X-DeskSpawn-Token ヘッダ必須（トークン設定時）。
@@ -1530,6 +1534,7 @@ app.post('/api/checkpoints/restore', async (req, res) => {
       return;
     }
     await executors.restoreCheckpoint(dir, checkpointId);
+    patchViteConfigForFlowHarness(dir);
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message, errorCode: 'CHECKPOINT_RESTORE_FAILED' });

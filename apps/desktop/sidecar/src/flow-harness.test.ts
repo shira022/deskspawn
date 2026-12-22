@@ -1,10 +1,12 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "fs";
 import path from "path";
+import type { Server } from "http";
 import { pathToFileURL } from "url";
 import {
   FLOW_HARNESS_ALLOWED_ORIGINS,
   FLOW_HARNESS_SCRIPT,
+  PLUGIN_FILE_CONTENT,
   patchViteConfigForFlowHarness,
 } from "./flow-harness.js";
 
@@ -82,6 +84,132 @@ describe("patchViteConfigForFlowHarness", () => {
     expect(patchViteConfigForFlowHarness(dir)).toBe(false);
   });
 
+  it("normalizes a double-quoted import without double-inserting the plugin call", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      'import flowHarnessPlugin from "./deskspawn-flow-harness.plugin.mjs";',
+      "export default defineConfig({ plugins: [tailwindcss(), react()] });",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.match(/import flowHarnessPlugin/g)).toHaveLength(1);
+    expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+    expect(patched).not.toContain('"./deskspawn-flow-harness.plugin.mjs"');
+    expect(patched).toContain("plugins: [flowHarnessPlugin(), tailwindcss(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+  });
+
+  it("tolerates a canonical import with a missing call and a call with a missing import", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    fs.writeFileSync(
+      config,
+      "import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';\nexport default { plugins: [react()] };\n",
+      "utf-8",
+    );
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const first = fs.readFileSync(config, "utf-8");
+    expect(first.match(/import flowHarnessPlugin/g)).toHaveLength(1);
+    expect(first).toContain("plugins: [flowHarnessPlugin(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+
+    fs.writeFileSync(config, "export default { plugins: [flowHarnessPlugin(), react()] };\n", "utf-8");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const second = fs.readFileSync(config, "utf-8");
+    expect(second.match(/import flowHarnessPlugin/g)).toHaveLength(1);
+    expect(second).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+    expect(second).toContain("plugins: [flowHarnessPlugin(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+  });
+
+  it("leaves a config with both a non-canonical import and a call without a duplicate call", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      "export default {",
+      "  plugins: [",
+      "    flowHarnessPlugin(),",
+      "    react(),",
+      "  ],",
+      "};",
+      'import flowHarnessPlugin from "./deskspawn-flow-harness.plugin.mjs";',
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.match(/import flowHarnessPlugin/g)).toHaveLength(1);
+    expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+    expect(patched.match(/flowHarnessPlugin\(\)/g)).toHaveLength(1);
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+
+  it("restores a missing or tampered plugin file even when the config is already patched", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const patchedConfig = [
+      "// deskspawn-flow-harness",
+      "import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';",
+      "export default { plugins: [flowHarnessPlugin(), react()] };",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, patchedConfig, "utf-8");
+    const pluginPath = path.join(dir, "deskspawn-flow-harness.plugin.mjs");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patchedConfig);
+    expect(fs.readFileSync(pluginPath, "utf-8")).toBe(PLUGIN_FILE_CONTENT);
+
+    fs.writeFileSync(pluginPath, "tampered", "utf-8");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(pluginPath, "utf-8")).toBe(PLUGIN_FILE_CONTENT);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patchedConfig);
+  });
+
+  it("refuses to patch a symlinked vite.config.ts", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = makeProjectDir();
+    const outside = path.join(dir, "outside.ts");
+    fs.writeFileSync(outside, "export default { plugins: [] };\n", "utf-8");
+    fs.symlinkSync(outside, path.join(dir, "vite.config.ts"));
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    expect(fs.readFileSync(outside, "utf-8")).toBe("export default { plugins: [] };\n");
+    expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
+  });
+
+  it("inserts the header after leading comments and uses no trailing space on a bare plugins line", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      "/// <reference types=\"vite/client\" />",
+      "// @ts-nocheck",
+      "/* generated config */",
+      "import { defineConfig } from 'vite';",
+      "export default defineConfig({",
+      "  plugins: [",
+      "    react(),",
+      "  ],",
+      "});",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.startsWith('/// <reference types="vite/client" />\n// @ts-nocheck\n/* generated config */\n// deskspawn-flow-harness\n')).toBe(true);
+    expect(patched).toContain("  plugins: [flowHarnessPlugin(),\n    react(),");
+    expect(patched).not.toContain("flowHarnessPlugin(), \n");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+  });
+
   it("returns false without writing the plugin file when vite.config.ts or the anchor is absent", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = makeProjectDir();
@@ -139,6 +267,7 @@ describe("generated Vite plugin", () => {
       html,
       tags: [{ tag: "script", attrs: { src: "/__deskspawn/flow-harness.js" }, injectTo: "head-prepend" }],
     });
+    // Covers the duplicate-plugin-instance case: an already injected script tag is not added twice.
     expect(plugin.transformIndexHtml('<html><head><script src="/__deskspawn/flow-harness.js"></script></head></html>').tags).toEqual([]);
 
     let middleware: ((req: unknown, res: unknown, next: () => void) => void) | undefined;
@@ -284,6 +413,7 @@ function createHarness(
     __deskspawnFlowHarnessInstalled: false as boolean,
   } as unknown as Record<string, unknown> & {
     __deskspawn_errors?: string[];
+    __deskspawn_warnings?: string[];
     __deskspawnFlowHarnessInstalled: boolean;
     console: { error: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
     sessionStorage?: FakeStorage;
@@ -361,9 +491,16 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     h.emit(req("null"), h.win.parent, "null");
     h.emit(req("missing"), h.win.parent, "");
     h.emit(req("http-other"), h.win.parent, "http://localhost:5174");
+    h.emit(req("preview-band"), h.win.parent, "http://localhost:5178");
+    h.emit(req("preview-band-ip"), h.win.parent, "http://127.0.0.1:5178");
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(h.replies).toHaveLength(1);
     expect(h.replyTargets).toEqual([ALLOWED_ORIGIN]);
+
+    for (const origin of FLOW_HARNESS_ALLOWED_ORIGINS) {
+      const port = Number(new URL(origin).port);
+      expect(port < 5174 || port > 5179).toBe(true);
+    }
   });
 
   it("rejects payloads over the 10 step or 10 assertion cap or over 500 chars", async () => {
@@ -377,6 +514,7 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     h.emit(req("non-string-expected", { assertions: [{ label: "bad", kind: "count", selector: "#x", expected: null }] }));
     h.emit(req("non-object-step", { steps: [null] }));
     h.emit(req("non-object-assertion", { assertions: ["bad"] }));
+    h.emit(req("x".repeat(101)));
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(h.replies).toHaveLength(0);
 
@@ -424,20 +562,34 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     expect(h.replyTargets[0]).toBe(ALLOWED_ORIGIN);
   });
 
+  it("caps notes from __deskspawn_errors at 500 characters", async () => {
+    const h = createHarness([]);
+    h.win.__deskspawn_errors!.push("e".repeat(600));
+    h.emit(req("long-note", { steps: [], assertions: [] }));
+    const reply = await waitForReply(h.replies);
+    expect(reply.notes).toEqual(["e".repeat(500)]);
+  });
+
   it("installs console/error capture when __deskspawn_errors is absent", async () => {
     const button = fakeElement("button", { text: "Save entry" });
-    button.addEventListener("click", () => { h.win.console.error("click exploded", new Error("detail")); });
     const h = createHarness([button]);
+    button.addEventListener("click", () => {
+      h.win.console.warn("only a warning");
+      h.win.console.error("click exploded", new Error("detail"));
+    });
     expect(h.win.__deskspawn_errors).toEqual([]);
+    expect(h.win.__deskspawn_warnings).toEqual([]);
 
     h.emit(req("console-capture", { assertions: [{ label: "not blank", kind: "not-blank" }] }));
     const reply = await waitForReply(h.replies);
-    expect(reply.notes).toContain("click exploded detail");
+    expect(reply.notes).toEqual(["click exploded detail"]);
     expect(h.consoleErrors).toHaveLength(1);
+    expect(h.win.__deskspawn_warnings).toEqual(["only a warning"]);
 
     for (let i = 0; i < 60; i++) h.win.console.warn(`warn-${i}`);
-    expect(h.win.__deskspawn_errors).toHaveLength(50);
-    expect(h.win.__deskspawn_errors![0]).toBe("warn-10");
+    expect(h.win.__deskspawn_warnings).toHaveLength(50);
+    expect(h.win.__deskspawn_warnings![0]).toBe("warn-10");
+    expect(h.win.__deskspawn_errors).toEqual(["click exploded detail"]);
   });
 
   it("preserves a pre-existing __deskspawn_errors array without re-installing hooks", () => {
@@ -474,7 +626,7 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     expect(reply.notes).toContain("flow target not found: text=");
   });
 
-  it("replies with a busy note to a concurrent request instead of dropping it", async () => {
+  it("ignores a duplicate in-flight id and replies busy to a different id", async () => {
     const button = fakeElement("button", { text: "Save entry" });
     let clicks = 0;
     button.addEventListener("click", () => { clicks++; });
@@ -484,31 +636,27 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     h.emit(req("dup"));
     h.emit(req("other"));
 
-    const busyDup = await waitForReply(h.replies, 1);
-    const busyOther = await waitForReply(h.replies, 2);
-    for (const busy of [busyDup, busyOther]) {
-      expect(busy).toMatchObject({
-        source: "deskspawn-flow-harness",
-        type: "flow-result",
-        ran: false,
-        passed: false,
-        results: [],
-        failures: [],
-        notes: ["flow harness busy"],
-      });
-    }
-    expect(busyDup.id).toBe("dup");
-    expect(busyOther.id).toBe("other");
+    const busyOther = await waitForReply(h.replies, 1);
+    expect(busyOther).toMatchObject({
+      source: "deskspawn-flow-harness",
+      type: "flow-result",
+      id: "other",
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: ["flow harness busy"],
+    });
     expect(h.replyTargets[0]).toBe(ALLOWED_ORIGIN);
-    expect(h.replyTargets[1]).toBe(ALLOWED_ORIGIN);
-    const first = await waitForReply(h.replies, 3);
+
+    const first = await waitForReply(h.replies, 2);
     expect(first).toMatchObject({ id: "dup", ran: true, passed: true });
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(clicks).toBe(1);
-    expect(h.replies).toHaveLength(3);
+    expect(h.replies).toHaveLength(2);
 
     h.emit(req("other"));
-    const second = await waitForReply(h.replies, 4);
+    const second = await waitForReply(h.replies, 3);
     expect(second).toMatchObject({ id: "other", ran: true });
     expect(clicks).toBe(2);
   });
@@ -700,5 +848,66 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     h.emit(req("malformed", { assertions: [{ label: "not blank", kind: "not-blank" }] }));
     const reply = await waitForReply(h.replies, 1);
     expect(reply).toMatchObject({ id: "malformed", ran: true, passed: false });
+  });
+});
+
+describe("POST /api/preview/sync", () => {
+  it("re-applies the flow harness patch when no files are sent", async () => {
+    const dir = makeProjectDir();
+    const appsDir = path.join(dir, "apps");
+    fs.mkdirSync(appsDir);
+    const appId = `app-${"a".repeat(32)}`;
+    const projectDir = path.join(appsDir, appId);
+    fs.mkdirSync(projectDir);
+    const configPath = path.join(projectDir, "vite.config.ts");
+    const unpatched = [
+      'import path from "path";',
+      "import { defineConfig } from 'vite';",
+      "import react from '@vitejs/plugin-react';",
+      "import tailwindcss from '@tailwindcss/vite';",
+      "",
+      "export default defineConfig({",
+      "  plugins: [tailwindcss(), react()],",
+      "});",
+      "",
+    ].join("\n");
+    fs.writeFileSync(configPath, unpatched, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(projectDir)).toBe(true);
+    expect(fs.readFileSync(configPath, "utf-8")).toContain("flowHarnessPlugin()");
+    fs.writeFileSync(configPath, unpatched, "utf-8");
+
+    const prevRoot = process.env.DESKSPAWN_ROOT;
+    const prevProjects = process.env.DESKSPAWN_PROJECTS_DIR;
+    process.env.DESKSPAWN_ROOT = dir;
+    process.env.DESKSPAWN_PROJECTS_DIR = appsDir;
+    delete process.env.DESKSPAWN_AUTH_TOKEN;
+    let server: Server | undefined;
+    try {
+      const { app } = await import("./server.js");
+      server = await new Promise<Server>((resolve) => {
+        const s = app.listen(0, "127.0.0.1", () => resolve(s));
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("no local port");
+      const res = await fetch(`http://127.0.0.1:${address.port}/api/preview/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ appId }),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ synced: 0, desktopDirect: true });
+
+      const patched = fs.readFileSync(configPath, "utf-8");
+      expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+      expect(patched).toContain("flowHarnessPlugin()");
+      expect(fs.readFileSync(path.join(projectDir, "deskspawn-flow-harness.plugin.mjs"), "utf-8")).toBe(PLUGIN_FILE_CONTENT);
+    } finally {
+      if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+      if (prevRoot === undefined) delete process.env.DESKSPAWN_ROOT;
+      else process.env.DESKSPAWN_ROOT = prevRoot;
+      if (prevProjects === undefined) delete process.env.DESKSPAWN_PROJECTS_DIR;
+      else process.env.DESKSPAWN_PROJECTS_DIR = prevProjects;
+    }
   });
 });

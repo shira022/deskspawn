@@ -26,7 +26,10 @@ export const FLOW_ASSERTION_LIMIT = 10;
 export const FLOW_MAX_STRING_LENGTH = 500;
 export const FLOW_HARNESS_NO_RESPONSE_NOTE = 'preview flow harness did not respond';
 export const FLOW_IFRAME_UNAVAILABLE_NOTE = 'preview iframe not available';
+export const FLOW_HARNESS_BUSY_NOTE = 'flow harness busy';
+export const FLOW_PAYLOAD_REJECTED_NOTE = 'flow payload rejected';
 
+const FLOW_ACTIONS: readonly FlowStep['action'][] = ['click', 'type'];
 const FLOW_KINDS: readonly FlowAssertionResult['kind'][] = [
   'count',
   'text-contains',
@@ -109,11 +112,33 @@ export interface FlowPostMessageResult extends FlowTestResult {
   id: string;
 }
 
+function isValidFlowPayload(input: FlowTestInput): boolean {
+  if (!Array.isArray(input.steps) || !Array.isArray(input.assertions)) return false;
+  if (input.steps.length > FLOW_STEP_LIMIT || input.assertions.length > FLOW_ASSERTION_LIMIT) return false;
+  for (const step of input.steps) {
+    if (!FLOW_ACTIONS.includes(step?.action)) return false;
+  }
+  for (const assertion of input.assertions) {
+    if (!FLOW_KINDS.includes(assertion?.kind)) return false;
+  }
+  return true;
+}
+
 async function executeFlowRequest(
   iframe: HTMLIFrameElement,
   input: FlowTestInput,
   opts?: { timeoutMs?: number; retryMs?: number },
 ): Promise<FlowTestResult> {
+  if (!isValidFlowPayload(input)) {
+    return {
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: [FLOW_PAYLOAD_REJECTED_NOTE],
+    };
+  }
+
   const unavailable: FlowTestResult = {
     ran: false,
     passed: false,
@@ -192,12 +217,14 @@ async function executeFlowRequest(
       ) {
         return;
       }
+      const notes = sanitizeStrings(msg.notes);
+      if (notes.includes(FLOW_HARNESS_BUSY_NOTE)) return;
       finish({
         ran: msg.ran,
         passed: msg.passed,
         results: sanitizeResults(msg.results),
         failures: sanitizeStrings(msg.failures),
-        notes: sanitizeStrings(msg.notes),
+        notes,
       });
     };
 

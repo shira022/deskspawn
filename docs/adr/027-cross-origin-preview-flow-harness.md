@@ -50,16 +50,21 @@ Candidates that were rejected:
    that origin, the payload is `{ source: 'deskspawn-flow-harness', type: 'flow-result' }` with the same id,
    and the booleans and arrays have the expected shapes (strings clamped to 500 characters). While the
    preview is still loading the shell re-sends the request every 400ms until the 15s timeout.
-   The harness accepts a request only from its parent AND only when `event.origin` is one of the shell
-   origins the sidecar already allowlists for CORS (`tauri://localhost`, `http(s)://tauri.localhost`, and
-   the desktop dev origins on ports 5173/5178 — one constant shared with `ALLOWED_ORIGINS` in `server.ts`).
-   It replies with `targetOrigin` set to that `event.origin` — there is no `'*'` fallback, an unlisted origin
-   gets no reply. It validates every step and assertion's types and lengths before accepting, ignores request
-   ids it has already accepted (kept in memory and in `sessionStorage`, so a preview reload cannot re-run
-   them), and answers a request that arrives while another is running with `notes: ['flow harness busy']`.
-   The harness also installs its own console/error capture into `window.__deskspawn_errors` when the shared
-   `detectIframeErrors()` could not (it bails out on a cross-origin iframe), so notes carry console errors.
-   The shell serializes its own bridge calls so two flows never overlap.
+   The harness accepts a request only from its parent AND only when `event.origin` is one of the desktop
+   shell origins (`tauri://localhost`, `http(s)://tauri.localhost`, and the desktop dev origin on port
+   5173 — the same constant drives CORS in `server.ts`, which additionally keeps the web E2E origin on
+   5178; the harness list deliberately excludes ports 5174..5179 because that band is where generated-app
+   previews bind). It replies with `targetOrigin` set to that `event.origin` — there is no `'*'` fallback,
+   an unlisted origin gets no reply. It validates every step and assertion's types and lengths before
+   accepting (and rejects ids over 100 characters), ignores request ids it has already accepted or is
+   currently running (kept in memory and in `sessionStorage`, so a preview reload cannot re-run them), and
+   answers a request with a different id while another is running with `notes: ['flow harness busy']`
+   (the shell ignores a busy note and keeps waiting). The harness also installs its own console/error
+   capture into `window.__deskspawn_errors` when the shared `detectIframeErrors()` could not (it bails out
+   on a cross-origin iframe), keeping warnings in a separate `__deskspawn_warnings` list so notes carry
+   console errors only. The shell serializes its own bridge calls, rejects an out-of-range payload
+   immediately with `notes: ['flow payload rejected']` instead of waiting for the timeout, and clamps every
+   string field to 500 characters.
 4. **Same-origin stays on the direct path.** `runFlowTest()` keeps reading the iframe directly when
    `iframe.src` shares the shell origin; it switches to the bridge only on the desktop build AND when the
    origin differs or the `contentDocument` access fails, so the web build is unchanged.
@@ -67,8 +72,10 @@ Candidates that were rejected:
    `{ ran: false, notes: ['preview flow harness did not respond'] }`; a missing or non-HTTP iframe src
    yields the existing `preview iframe not available` shape. Either way the gate stays `not-run` and the
    pipeline summary keeps reporting that runtime behaviour was not verified. The config patch is
-   re-applied on `/api/preview/sync` as well as at dev-server start, so a coder rewrite of `vite.config.ts`
-   is re-patched before the reload.
+   re-applied at dev-server start, on `/api/preview/sync` (posted by the desktop preview manager before
+   each reload/error check) and after `/api/checkpoints/restore`, so a coder rewrite of `vite.config.ts`
+   or a checkpoint restore is re-patched, and the plugin file is refreshed even when the config is already
+   patched.
 6. **The gate trusts the page under test.** Model-authored code runs in the same document as the harness,
    so it can observe a request and post a forged `flow-result` itself. This cannot be prevented in-page;
    the flow gate is an honest signal for cooperative generated apps, not a defence against adversarial
