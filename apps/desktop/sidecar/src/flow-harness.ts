@@ -13,6 +13,7 @@ export const FLOW_HARNESS_ALLOWED_ORIGINS: readonly string[] = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
 ];
+Object.freeze(FLOW_HARNESS_ALLOWED_ORIGINS);
 
 export const FLOW_HARNESS_SCRIPT: string = `(function () {
   if (window.__deskspawnFlowHarnessInstalled) return;
@@ -372,6 +373,10 @@ export default function flowHarnessPlugin() {
         if (pathname !== '${FLOW_HARNESS_URL}') return next();
         res.setHeader('Content-Type', 'text/javascript');
         res.setHeader('Cache-Control', 'no-store');
+        if (method === 'HEAD') {
+          res.end();
+          return;
+        }
         res.end(FLOW_HARNESS_SCRIPT);
       });
     },
@@ -388,12 +393,70 @@ export default function flowHarnessPlugin() {
 `;
 
 const FLOW_HARNESS_IMPORT_PATTERN = /import[ \t]+flowHarnessPlugin[ \t]+from[ \t]+['"][^'"\r\n]*deskspawn-flow-harness\.plugin(?:\.mjs)?['"][ \t]*;?/g;
-const FLOW_HARNESS_IMPORT_BINDING = /import[ \t]+flowHarnessPlugin[ \t]+from[ \t]+['"]([^'"\r\n]*)['"]/g;
+const ANY_IMPORT_BINDING = /import[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]+from[ \t]+['"]([^'"\r\n]*)['"]/g;
 const OUR_PLUGIN_SPECIFIER = /^[^'"\r\n]*deskspawn-flow-harness\.plugin(?:\.mjs)?$/;
 const PLUGINS_ARRAY_ANCHOR = /(?:^[ \t]*|[{,;][ \t]*)plugins[ \t]*:\s*\[/mg;
-const FLOW_HARNESS_CALL_PATTERN = /flowHarnessPlugin\s*\(/;
+const FLOW_HARNESS_CALL_PATTERN = /(^|[^A-Za-z0-9_$])flowHarnessPlugin\s*\(/;
+const FLOW_HARNESS_LOCAL_DECLARATION_PATTERN = /\b(?:function|class|const|let|var)\s+flowHarnessPlugin\b/;
+const REGEX_CONTEXT_CHARS = '=(,:[{;';
 
 type TextRange = { start: number; end: number };
+
+function isCommentRange(content: string, range: TextRange): boolean {
+  return content.startsWith('//', range.start) || content.startsWith('/*', range.start);
+}
+
+function hasRegexContext(content: string, slashIndex: number, ranges: TextRange[]): boolean {
+  let cursor = slashIndex - 1;
+  while (cursor >= 0) {
+    if (/\s/.test(content[cursor])) {
+      cursor--;
+      continue;
+    }
+    const ignored = ranges.find((r) => cursor >= r.start && cursor < r.end);
+    if (ignored && isCommentRange(content, ignored)) {
+      cursor = ignored.start - 1;
+      continue;
+    }
+    break;
+  }
+  if (cursor < 0) return false;
+  if (REGEX_CONTEXT_CHARS.includes(content[cursor])) return true;
+  let wordStart = cursor;
+  while (wordStart > 0 && /[A-Za-z0-9_$]/.test(content[wordStart - 1])) wordStart--;
+  const word = content.slice(wordStart, cursor + 1);
+  return word === 'return' && (wordStart === 0 || !/[A-Za-z0-9_$]/.test(content[wordStart - 1]));
+}
+
+function scanRegexLiteral(content: string, start: number): number {
+  let i = start + 1;
+  let inClass = false;
+  while (i < content.length) {
+    const ch = content[i];
+    if (ch === '\n' || ch === '\r') return -1;
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      inClass = false;
+      i++;
+      continue;
+    }
+    if (ch === '/' && !inClass) {
+      i++;
+      while (i < content.length && /[A-Za-z]/.test(content[i])) i++;
+      return i;
+    }
+    i++;
+  }
+  return -1;
+}
 
 function findIgnoredRanges(content: string): TextRange[] {
   const ranges: TextRange[] = [];
@@ -431,6 +494,14 @@ function findIgnoredRanges(content: string): TextRange[] {
       }
       ranges.push({ start, end: Math.min(i, content.length) });
       continue;
+    }
+    if (ch === '/' && hasRegexContext(content, i, ranges)) {
+      const end = scanRegexLiteral(content, i);
+      if (end !== -1) {
+        ranges.push({ start: i, end });
+        i = end;
+        continue;
+      }
     }
     i++;
   }
@@ -488,12 +559,22 @@ function pluginsArrayHasFlowHarnessCall(
 }
 
 function hasForeignFlowHarnessImport(content: string, ranges: TextRange[]): boolean {
-  const pattern = new RegExp(FLOW_HARNESS_IMPORT_BINDING.source, FLOW_HARNESS_IMPORT_BINDING.flags);
+  const pattern = new RegExp(ANY_IMPORT_BINDING.source, ANY_IMPORT_BINDING.flags);
   for (let match = pattern.exec(content); match; match = pattern.exec(content)) {
     if (isInRanges(match.index, ranges)) continue;
-    if (!OUR_PLUGIN_SPECIFIER.test(match[1])) return true;
+    const isOurModule = OUR_PLUGIN_SPECIFIER.test(match[2]);
+    if (isOurModule !== (match[1] === 'flowHarnessPlugin')) return true;
   }
   return false;
+}
+
+function hasLocalFlowHarnessDeclaration(content: string, ranges: TextRange[]): boolean {
+  return FLOW_HARNESS_LOCAL_DECLARATION_PATTERN.test(blankRanges(content, ranges, 0, content.length));
+}
+
+function detectLineEnding(content: string): string {
+  const firstNewline = content.indexOf('\n');
+  return firstNewline > 0 && content[firstNewline - 1] === '\r' ? '\r\n' : '\n';
 }
 
 function normalizeFlowHarnessImports(
@@ -589,6 +670,10 @@ export function patchViteConfigForFlowHarness(projectDir: string): boolean {
       console.warn('[flow-harness] Refusing to patch vite.config.ts with a foreign flowHarnessPlugin import');
       return false;
     }
+    if (hasLocalFlowHarnessDeclaration(content, ranges)) {
+      console.warn('[flow-harness] Refusing to patch vite.config.ts with a local flowHarnessPlugin declaration');
+      return false;
+    }
 
     const { text: normalized, keptCanonical } = normalizeFlowHarnessImports(content, ranges, importLine);
 
@@ -612,7 +697,8 @@ export function patchViteConfigForFlowHarness(projectDir: string): boolean {
 
     let patched = normalized;
     if (!keptCanonical) {
-      const header = `// ${FLOW_HARNESS_MARKER}\n${importLine}\n`;
+      const eol = detectLineEnding(content);
+      const header = `// ${FLOW_HARNESS_MARKER}${eol}${importLine}${eol}`;
       const insertAt = leadingHeaderEnd(normalized);
       patched = normalized.slice(0, insertAt) + header + normalized.slice(insertAt);
     }

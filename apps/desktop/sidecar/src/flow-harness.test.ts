@@ -396,6 +396,111 @@ describe("patchViteConfigForFlowHarness", () => {
     expect(fs.readFileSync(config, "utf-8")).toBe(doubleQuoted);
     expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
   });
+
+  it("inserts the call when only a longer identifier containing flowHarnessPlugin is called", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = "export default defineConfig({ plugins: [myflowHarnessPlugin(), react()] });\n";
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+    expect(patched).toContain("plugins: [flowHarnessPlugin(), myflowHarnessPlugin(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+
+  it("refuses to patch when the config declares a local flowHarnessPlugin binding", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    for (const declaration of [
+      "function flowHarnessPlugin() {}",
+      "export function flowHarnessPlugin() {}",
+      "const flowHarnessPlugin = () => ({});",
+      "let flowHarnessPlugin;",
+      "var flowHarnessPlugin;",
+      "class flowHarnessPlugin {}",
+    ]) {
+      const original = `${declaration}\nexport default defineConfig({ plugins: [react()] });\n`;
+      fs.writeFileSync(config, original, "utf-8");
+
+      expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+      expect(warn).toHaveBeenCalled();
+      expect(fs.readFileSync(config, "utf-8")).toBe(original);
+      expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
+    }
+  });
+
+  it("skips regex literals before the plugins array without desyncing string tracking", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      'const strip = /[\'"]/g;',
+      'const escaped = /[\'"\\/]/g;',
+      'function clean(s) { return /* comment */ /[\'"]/g.test(s); }',
+      'const note = "plugins: [notReal()]";',
+      "export default defineConfig({ plugins: [react()] });",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched).toContain('const strip = /[\'"]/g;');
+    expect(patched).toContain('const escaped = /[\'"\\/]/g;');
+    expect(patched).toContain("plugins: [flowHarnessPlugin(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+
+  it("refuses to patch when our plugin module is imported under another binding name", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    for (const specifier of ["'./sub/deskspawn-flow-harness.plugin.mjs'", '"./deskspawn-flow-harness.plugin"']) {
+      const original = [
+        `import harness from ${specifier};`,
+        "export default defineConfig({ plugins: [harness(), react()] });",
+        "",
+      ].join("\n");
+      fs.writeFileSync(config, original, "utf-8");
+
+      expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+      expect(warn).toHaveBeenCalled();
+      expect(fs.readFileSync(config, "utf-8")).toBe(original);
+      expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
+    }
+  });
+
+  it("uses CRLF for the injected header when the config uses CRLF", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      "import { defineConfig } from 'vite';",
+      "export default defineConfig({",
+      "  plugins: [react()],",
+      "});",
+      "",
+    ].join("\r\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched).toContain(
+      "// deskspawn-flow-harness\r\nimport flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';\r\n",
+    );
+    expect(patched.replace(/\r\n/g, "").includes("\n")).toBe(false);
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+});
+
+describe("FLOW_HARNESS_ALLOWED_ORIGINS", () => {
+  it("is frozen so CORS and the in-page snapshot cannot diverge", () => {
+    expect(Object.isFrozen(FLOW_HARNESS_ALLOWED_ORIGINS)).toBe(true);
+  });
 });
 
 describe("generated Vite plugin", () => {
@@ -432,19 +537,29 @@ describe("generated Vite plugin", () => {
 
     const headers: Record<string, string> = {};
     let body = "";
+    const endCalls: unknown[] = [];
     let nextCalls = 0;
     const res = {
       setHeader: (k: string, v: string) => { headers[k] = v; },
-      end: (data: string) => { body = data; },
+      end: (data?: string) => { endCalls.push(data); body = data ?? ""; },
     };
     middleware!({ method: "GET", url: "/__deskspawn/flow-harness.js?v=1" }, res, () => { nextCalls++; });
     expect(nextCalls).toBe(0);
     expect(headers["Content-Type"]).toBe("text/javascript");
     expect(headers["Cache-Control"]).toBe("no-store");
     expect(body).toBe(FLOW_HARNESS_SCRIPT);
+    expect(endCalls).toEqual([FLOW_HARNESS_SCRIPT]);
 
-    middleware!({ method: "HEAD", url: "/__deskspawn/flow-harness.js" }, res, () => { nextCalls++; });
+    const headHeaders: Record<string, string> = {};
+    const headEndCalls: unknown[] = [];
+    middleware!(
+      { method: "HEAD", url: "/__deskspawn/flow-harness.js" },
+      { setHeader: (k: string, v: string) => { headHeaders[k] = v; }, end: (data?: string) => { headEndCalls.push(data); } },
+      () => { nextCalls++; },
+    );
     expect(nextCalls).toBe(0);
+    expect(headHeaders).toEqual(headers);
+    expect(headEndCalls).toEqual([undefined]);
 
     middleware!({ method: "GET", url: "/src/main.tsx" }, res, () => { nextCalls++; });
     expect(nextCalls).toBe(1);
@@ -453,7 +568,7 @@ describe("generated Vite plugin", () => {
     let postBody = "";
     middleware!(
       { method: "POST", url: "/__deskspawn/flow-harness.js" },
-      { setHeader: (k: string, v: string) => { postHeaders[k] = v; }, end: (data: string) => { postBody = data; } },
+      { setHeader: (k: string, v: string) => { postHeaders[k] = v; }, end: (data?: string) => { postBody = data ?? ""; } },
       () => { nextCalls++; },
     );
     expect(nextCalls).toBe(2);
