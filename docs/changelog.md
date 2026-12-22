@@ -5,6 +5,49 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.7.0 — 2026-12-23
+
+**Runtime verification for generated apps + a desktop database inspector:**
+
+- 🧪 **Runtime flow gate** (#271, ADR-023): generated apps' plans carry structured `acceptance`
+  criteria (steps + `count` / `text-contains` / `sum` / `not-blank` assertions) and the pipeline runs
+  them against the live preview through the new `run_flow_test` tool. A fixed harness executes the
+  actions; model output is never evaluated.
+- 🪟 **The gate now works in the desktop app** (#284, ADR-027): the shell
+  (`http://tauri.localhost`) and the preview (`http://localhost:<port>`) are different origins, so
+  the gate could not reach the iframe and always reported `not-run`. A fixed harness is injected into
+  the preview's Vite dev server and driven over `postMessage` with origin/source/id checks; the web
+  build keeps the same-origin path. Verified on Windows / WebView2.
+- ✅ **Honest verification reporting** (#269, #284): the chat summary shows the success status
+  only when the flow gate passed, lists the failed assertions on failure, and otherwise says the
+  runtime behaviour was not verified. The verdict is shown before a tool-step-error notice, and
+  `not-blank` reads the selected field's value.
+- 🗄️ **DB inspector** (#272, ADR-024): a desktop-only panel reads the generated app's SQLite
+  database (schema + ER diagram, paged rows, cell edit / row delete, single-statement SQL with
+  ATTACH/PRAGMA rejected and a 5 s timeout).
+- 🧱 **Per-entity tables and migrations** (#273, ADR-025): newly generated desktop apps get real
+  SQLite tables, append-only migrations and per-resource REST endpoints instead of one generic
+  `entries` store.
+- 🔗 Desktop status bar and Settings link to the official site and GitHub (#270).
+- 🍎 macOS is supported as a development / source-build platform (CI `macos-15` job, host-applicable
+  first-run checks); distribution stays Windows-only (#281, ADR-026).
+- 🌐 The web build is now the static marketing site; the browser demo was retired (#266).
+
+**Fixes:**
+
+- 🧩 A model-parameter compatibility layer fixes `max_tokens` 400s on models that require
+  `max_completion_tokens` (`gpt-6` generation), and an OpenAI-wire guard repairs that 400 once
+  automatically for unknown future models (#260, #263).
+
+**Build / CI / security:**
+
+- 🔒 `parse5` overridden to `^8.1.1` (GHSA-wp8c-jm64-5g84, dev-only via jsdom), `zip` crate bumped
+  to 9.9.0, vite 7.3.8; `npm-audit` is green (#247, #278, #285).
+- 🧪 Single-source agent harness (`AGENTS.md` + spec-strict skills, English-only check) (#262);
+  AppImage verify and harness-check workflows stay green.
+
+---
+
 ## v0.6.4 — 2026-12-10
 
 **Icons: rounded plate everywhere in the package, square only for the Store upload.**
