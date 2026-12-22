@@ -1,4 +1,4 @@
-# ADR-019: 署名鍵が用意できるまで Tauri updater を無効にする
+# ADR-019: Keep the Tauri updater disabled until signing keys are available
 
 ## Status
 
@@ -6,76 +6,76 @@ accepted (2026-10-23)
 
 ## Context
 
-`apps/desktop/src-tauri/tauri.conf.json` には `plugins.updater`（`pubkey` と
-`endpoints`）が設定されており、`src/lib.rs` は起動時に `updater.check()` を実行していた。
-一方 `bundle.createUpdaterArtifacts` は未設定のため、リリースワークフローは
-`.sig` も updater archive も生成していない。
+`apps/desktop/src-tauri/tauri.conf.json` configures `plugins.updater` (`pubkey` and
+`endpoints`), and `src/lib.rs` ran `updater.check()` at startup.
+On the other hand, `bundle.createUpdaterArtifacts` was never set, so the release workflow produced
+neither `.sig` files nor updater archives.
 
-実測（v0.5.0 / v0.5.1 のリリースアセット）:
+Measured (release assets for v0.5.0 / v0.5.1):
 
-- 生成物は `*.msi` / `*-setup.exe` / `*.deb` / `*.rpm` / `*.AppImage` のみ
-- `.sig`、`*.AppImage.tar.gz`、`*.app.tar.gz` は存在しない
-- `endpoints` の `updates.json` は配信されていない（HTTP 404）
+- The artifacts are only `*.msi` / `*-setup.exe` / `*.deb` / `*.rpm` / `*.AppImage`
+- `.sig`, `*.AppImage.tar.gz`, and `*.app.tar.gz` do not exist
+- The `updates.json` referenced by `endpoints` is not served (HTTP 404)
 
-この組み合わせでは更新チェックが構造的に成功し得ない。ユーザーから見ると
-「自動更新がある」ように見えて永久に動かない状態で、起動ごとに警告ログが出る。
-Microsoft Store (MSIX) 版は `packaged` 判定で updater 自体をスキップしており、
-この経路は意図した設計として維持する（ADR-017）。
+With this combination, an update check cannot structurally ever succeed. From the user's
+perspective it looks like "there is auto-update" while it never works, and a warning is logged on
+every start. The Microsoft Store (MSIX) version skips the updater itself based on the `packaged`
+check, and this path is maintained as the intended design (ADR-017).
 
 ## Decision
 
-**updater の設定（`plugins.updater`）を `tauri.conf.json` から削除し、起動時の
-チェックは「設定が無いので何もしない」状態にする。** プラグイン登録と
-`tauri-plugin-updater` の依存はコード上に残す（削除は別作業。Windows 実機での
-コンパイル検証が必要なため、設定変更とは分離する）。
+**Remove the updater configuration (`plugins.updater`) from `tauri.conf.json`, making the startup
+check a "nothing to do because there is no configuration" state.** The plugin registration and the
+`tauri-plugin-updater` dependency stay in the code (removing them is separate work; it requires
+compile verification on real Windows hardware, so it is kept apart from the configuration change).
 
-再有効化の条件（すべて満たすこと）:
+Conditions for re-enabling (all must be met):
 
-1. `tauri signer generate` で署名鍵を作り、秘密鍵をリポジトリの secret
-   （`TAURI_SIGNING_PRIVATE_KEY` / `..._PASSWORD`）に登録する
-2. `bundle.createUpdaterArtifacts: true` を有効にする
-3. `plugins.updater.pubkey` に公開鍵、`endpoints` に**実際に配信される**
-   `updates.json` の URL を設定する
-4. リリース後に `updates.json` が更新されるパイプライン（静的ホスティング）を用意する
+1. Generate a signing key with `tauri signer generate` and register the private key in the
+   repository secrets (`TAURI_SIGNING_PRIVATE_KEY` / `..._PASSWORD`)
+2. Enable `bundle.createUpdaterArtifacts: true`
+3. Set the public key in `plugins.updater.pubkey` and, in `endpoints`, the URL of an
+   `updates.json` that is **actually served**
+4. Provide a pipeline (static hosting) that updates `updates.json` after a release
 
-再発防止として `scripts/desktop-updater-config.test.mjs` を追加した。
-`plugins.updater` が存在する場合は `createUpdaterArtifacts: true`・非空の
-`endpoints`・非空の `pubkey` を要求するため、「設定だけして動かない」状態は
-テストで落ちる。
+As a regression guard, `scripts/desktop-updater-config.test.mjs` was added.
+When `plugins.updater` is present it requires `createUpdaterArtifacts: true`, non-empty
+`endpoints`, and a non-empty `pubkey`, so a "configured but not working" state fails the
+test.
 
 ## Consequences
 
-良い面:
+Upside:
 
-- 存在しない更新エンドポイントへ毎起動アクセスしなくなる（プライバシー・ログの面でも素直）
-- 「動くはずの機能が動かない」という説明コストが消える
-- 再有効化の前提が ADR とテストで明文化され、半分だけ設定された状態を防げる
+- No more access to a nonexistent update endpoint on every start (cleaner in terms of privacy and logs)
+- The explanation cost of "a feature that should work doesn't work" disappears
+- The preconditions for re-enabling are documented in the ADR and tests, preventing a half-configured state
 
-悪い面 / トレードオフ:
+Downside / trade-offs:
 
-- NSIS 版の自動更新は当分提供できない（手動ダウンロードでの更新になる）
-- Store 版と NSIS 版で更新経路が異なる設計（ADR-017）は維持される
+- Automatic updates for the NSIS build cannot be offered for the time being (updates happen via manual download)
+- The design where the Store build and the NSIS build use different update paths (ADR-017) is maintained
 
-## 実装メモ（2026-10-23 追記・回帰と修正）
+## Implementation notes (added 2026-10-23: regression and fix)
 
-当初の実装（#202）は「設定だけ外す」に留めたため、プラグイン登録が残った状態で
-Windows 実機が**起動直後に panic** した。
+The initial implementation (#202) only went as far as "just drop the configuration", so with the
+plugin registration still in place, real Windows hardware **panicked immediately after startup**.
 
 ```
 Failed to setup app: error encountered during setup hook: failed to initialize plugin `updater`:
 Error deserializing 'plugins.updater' within your Tauri configuration: invalid type: null, expected struct Config
 ```
 
-`cargo check` / `cargo test` / vitest は全て緑のまま通過しており、CI では検出できなかった
-（プラグイン初期化は実行時にしか走らない）。最終的に #206 で以下まで削除した。
+`cargo check` / `cargo test` / vitest all passed green, so CI could not detect it
+(plugin initialization only runs at runtime). Ultimately #206 removed the following:
 
-- `tauri_plugin_updater::Builder` の登録と起動時 `handle.updater()` チェック
-- `tauri-plugin-updater` クレート（`Cargo.lock` から推移依存 286 行も消滅）
-- バイナリサイズ 23,332,864 B → 21,076,480 B（-2.26MB）
-- `is_packaged()` は再有効化用に `#[allow(dead_code)]` + テストごと保持
+- Registration of `tauri_plugin_updater::Builder` and the startup `handle.updater()` check
+- The `tauri-plugin-updater` crate (286 lines of transitive dependencies also disappeared from `Cargo.lock`)
+- Binary size 23,332,864 B → 21,076,480 B (-2.26MB)
+- `is_packaged()` is kept for re-enabling with `#[allow(dead_code)]` plus its tests
 
-**教訓**: Tauri のプラグイン設定を外すときは、登録側（Rust）も同時に外す。
-CI の Rust ジョブはプラグイン初期化を実行しないため、この種の回帰は
-実機起動（もしくは `tauri build` 後の起動確認）でしか検出できない。
+**Lesson**: when removing a Tauri plugin configuration, remove the registration side (Rust) at the
+same time. The CI Rust job does not run plugin initialization, so this kind of regression can only
+be caught by launching on real hardware (or by confirming startup after `tauri build`).
 
 ---

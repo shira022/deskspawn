@@ -1,15 +1,15 @@
-# ADR-001: ハイブリッドアーキテクチャの採用（Agent Loop × テンプレ駆動コード生成）
+# ADR-001: Hybrid architecture — agent loop with template-driven code generation
 
 ## Status
 accepted
 
 ## Context
-プロジェクト初期、AIによるアプリ開発プラットフォームの全体設計を検討した。既存のAI開発ツール（Bolt.diy等）のコード生成方式は、自由生成による品質ばらつきと、生成コードの検証不足が課題だった。一方、完全なテンプレート固定ではユーザーの自由度が損なわれる。
+In the early stage of the project, we considered the overall design of an AI-driven application development platform. The code generation approach of existing AI development tools (such as Bolt.diy) had the problems of quality variance from free-form generation and insufficient verification of the generated code. On the other hand, fully fixed templates would impair the user's freedom.
 
 ## Decision
-エージェントループ（計画→実装→検証→修正）と、テンプレート駆動のコード生成を組み合わせたハイブリッド方式を採用する。生成はテンプレートを起点とし、AIが段階的に拡張する。
+Adopt a hybrid approach that combines an agent loop (plan -> implement -> verify -> fix) with template-driven code generation. Generation starts from a template, and the AI extends it step by step.
 
 ## Consequences
-- 生成品質の安定性とユーザー自由度の両立が可能になった
-- エージェントループの各フェーズをスキルとしてコード化する運用が確立
-- テンプレートの保守が継続的な負担となる
+- It became possible to achieve both stability of generation quality and user freedom
+- An operating model was established in which each phase of the agent loop is codified as a skill
+- Maintaining the templates becomes an ongoing burden

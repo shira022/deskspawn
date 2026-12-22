@@ -4,8 +4,9 @@
  * Shown after language selection on desktop. The web build never registers a
  * RuntimeEnvProvider, so this component is never displayed there.
  *
- * It deliberately lists only the two runtime prerequisites the user actually
- * needs (bun and WebView2) — never build-only tooling such as Node/pnpm/rustup.
+ * It deliberately lists only runtime prerequisites relevant to the host OS
+ * (Bun everywhere, WebView2 on Windows) — never build-only tooling such as
+ * Node/pnpm/rustup. Winget-based auto setup is offered on Windows only.
  */
 
 import {
@@ -67,12 +68,26 @@ function formatSize(mb: number): string {
   return `${mb} MB`;
 }
 
+async function readSetupSupport(
+  p: RuntimeEnvProvider,
+): Promise<{ available: boolean | null; supported: boolean | null }> {
+  try {
+    const support = await p.getSetupSupport();
+    return { available: support.available, supported: support.applicable };
+  } catch {
+    return { available: null, supported: null };
+  }
+}
+
 export function EnvCheckScreen({ onReady }: Props) {
   const { t } = useTranslation();
 
   const [phase, setPhase] = useState<Phase>("checking");
   const [items, setItems] = useState<RuntimeCheckItem[]>([]);
   const [wingetAvailable, setWingetAvailable] = useState<boolean | null>(null);
+  const [autoSetupSupported, setAutoSetupSupported] = useState<boolean | null>(
+    null,
+  );
   const [confirmKind, setConfirmKind] = useState<RuntimePrerequisiteKind | null>(
     null,
   );
@@ -126,11 +141,9 @@ export function EnvCheckScreen({ onReady }: Props) {
           return;
         }
         setPhase("list");
-        try {
-          setWingetAvailable(await p.isWingetAvailable());
-        } catch {
-          setWingetAvailable(false);
-        }
+        const support = await readSetupSupport(p);
+        setWingetAvailable(support.available);
+        setAutoSetupSupported(support.supported);
       } catch (err) {
         setPhase("list");
         setInstallError(err instanceof Error ? err.message : String(err));
@@ -184,11 +197,9 @@ export function EnvCheckScreen({ onReady }: Props) {
     try {
       const result = await p.install(kind);
       setItems(result);
-      try {
-        setWingetAvailable(await p.isWingetAvailable());
-      } catch {
-        setWingetAvailable(false);
-      }
+      const support = await readSetupSupport(p);
+      setWingetAvailable(support.available);
+      setAutoSetupSupported(support.supported);
       if (result.every((item) => item.status === "ok")) {
         scheduleReady();
       } else {
@@ -343,18 +354,20 @@ export function EnvCheckScreen({ onReady }: Props) {
 
                     {item.status !== "ok" && (
                       <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <Button
-                          size="sm"
-                          className="h-7 text-xs"
-                          data-testid={`env-auto-setup-${item.id}`}
-                          disabled={wingetAvailable !== true || installing}
-                          onClick={() =>
-                            setConfirmKind(item.id as RuntimePrerequisiteKind)
-                          }
-                        >
-                          <Download className="mr-1 h-3 w-3" />
-                          {t("env.autoSetup")}
-                        </Button>
+                        {autoSetupSupported === true && (
+                          <Button
+                            size="sm"
+                            className="h-7 text-xs"
+                            data-testid={`env-auto-setup-${item.id}`}
+                            disabled={wingetAvailable !== true || installing}
+                            onClick={() =>
+                              setConfirmKind(item.id as RuntimePrerequisiteKind)
+                            }
+                          >
+                            <Download className="mr-1 h-3 w-3" />
+                            {t("env.autoSetup")}
+                          </Button>
+                        )}
                         <a
                           href={item.manualUrl}
                           target="_blank"
@@ -373,10 +386,18 @@ export function EnvCheckScreen({ onReady }: Props) {
               })}
             </div>
 
-            {wingetAvailable === false && missingItems.length > 0 && (
-              <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-                <p className="font-medium">{t("env.wingetNotFound")}</p>
-                <p className="mt-1">{t("env.howToInstallWinget")}</p>
+            {autoSetupSupported === true &&
+              wingetAvailable === false &&
+              missingItems.length > 0 && (
+                <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                  <p className="font-medium">{t("env.wingetNotFound")}</p>
+                  <p className="mt-1">{t("env.howToInstallWinget")}</p>
+                </div>
+              )}
+
+            {autoSetupSupported === false && missingItems.length > 0 && (
+              <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800 dark:border-blue-800 dark:bg-blue-950/30 dark:text-blue-200">
+                <p>{t("env.manualSetupOnly")}</p>
               </div>
             )}
 

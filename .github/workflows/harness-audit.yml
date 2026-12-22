@@ -1,0 +1,51 @@
+name: Harness Audit
+
+# Weekly drift report: stale learnings, oversized skills, index gaps. Advisory only — it opens a
+# single tracking issue and never fails the build.
+
+on:
+  schedule:
+    - cron: '0 3 * * 1' # Mondays 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run harness audit
+        run: node scripts/check-skills.mjs --audit > "$RUNNER_TEMP/audit.txt" 2>&1 || true
+
+      - name: Show audit
+        run: cat "$RUNNER_TEMP/audit.txt"
+
+      - name: Open or update tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! grep -qE '^(WARN|Audit)' "$RUNNER_TEMP/audit.txt"; then
+            echo "No warnings; nothing to report."
+            exit 0
+          fi
+          existing=$(gh issue list --state open --search 'harness-audit in:title' --json number --jq 'length')
+          {
+            echo "Weekly harness audit output. Advisory only — decide what to promote or delete."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/audit.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          if [ "$existing" = "0" ]; then
+            gh issue create --title "chore: harness audit findings" --body-file "$RUNNER_TEMP/body.md"
+          else
+            number=$(gh issue list --state open --search 'harness-audit in:title' --json number --jq '.[0].number')
+            gh issue comment "$number" --body-file "$RUNNER_TEMP/body.md"
+          fi

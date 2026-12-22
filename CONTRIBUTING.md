@@ -31,7 +31,7 @@ cd apps/desktop && bun scripts/build-sidecar.mjs && cd ../..
 ### Development Workflow
 
 ```bash
-# Web app dev server (Vite) — http://localhost:5173
+# Marketing site dev server (Vite) — http://localhost:5173
 pnpm dev
 
 # Desktop app (Tauri dev mode)
@@ -163,8 +163,7 @@ pnpm test:e2e
 > error instead of falling back to a plain-text file.
 >
 > Prefer `pnpm test:e2e:real` (desktop-only + cleanup) over the raw command
-> above, since `pnpm test:e2e` also targets the web suite which needs a live
-> CDP server.
+> above, since `pnpm test:e2e` also runs the web static-site smoke suite.
 
 ## Branch Strategy
 
@@ -247,6 +246,29 @@ Examples:
 - Run `cargo fmt` before committing
 - Add tests for storage/workspace logic in the same file (as `#[cfg(test)]`)
 
+## Repository language
+
+Everything committed to this repository is **English**: documentation, ADRs, skills, learnings, code
+comments in files you touch, commit messages and pull-request text. This keeps the project reviewable
+for contributors who do not read Japanese.
+
+Product translations are the exception: `packages/shared/src/locales/{en,ja}/common.json` holds UI
+strings and stays translated. Git history is not rewritten — the rule applies to new content.
+
+`harness-check` fails a PR that adds Japanese to repository content.
+
+## Agent harness
+
+- `AGENTS.md` is the single instruction file. Every coding agent reads it; do not add `CLAUDE.md`,
+  `.claude/`, `.cursor/`, `.codex/` or `.github/copilot-instructions.md` (CI rejects them).
+- Skills live in `.agents/skills/<name>/SKILL.md` and follow the [agentskills.io](https://agentskills.io)
+  format. Allowed frontmatter keys: `name`, `description`, `license`, `compatibility`, `metadata`,
+  `allowed-tools`. `name` must equal the directory name; `description` is English and says what + when.
+- New or changed skills must be added to the skill index in `AGENTS.md` and pass
+  `node scripts/check-skills.mjs`.
+- Decisions go to `docs/adr/NNN-kebab-title.md` **and** `docs/adr/README.md` in the same PR.
+- Learnings go to `learnings/YYYY-MM-DD-<topic>.md` (see `learnings/README.md` for the format).
+
 ## Security Policy
 
 Please review [SECURITY.md](SECURITY.md) for our security policy and vulnerability reporting process.
@@ -255,10 +277,11 @@ Please review [SECURITY.md](SECURITY.md) for our security policy and vulnerabili
 
 - No `eval()`, `new Function()`, or `innerHTML` with variable input
 - API keys must never be logged or sent to unintended endpoints
-- Desktop: use the OS keychain via Rust IPC for secrets; web: use the storage
-  layer (IndexedDB/OPFS) — web is evaluation-only
+- Desktop: use the OS keychain via Rust IPC for secrets. The browser app was
+  retired; the web build is a static marketing site with no secret storage
 - Library dependencies should be approved in PR review
-- All `connect-src` endpoints must be documented for CSP maintenance
+- Keep the static site's CSP in `apps/web/public/_headers` and
+  `apps/web/index.html` in sync
 - ADRs must never contain personal information (real paths, API keys, tokens)
 
 ## License

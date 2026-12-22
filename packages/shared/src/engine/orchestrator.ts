@@ -11,6 +11,8 @@ import { generateText, type LanguageModel, type ToolSet } from "ai";
 import { StepManager } from "./step-limits";
 import { withRateLimitRetry } from "./retry";
 import { triageRequest } from "./triage";
+import { buildCallSettings } from "./call-settings";
+import type { ModelCompat } from "./model-capabilities";
 import { plannerPrompt } from "./system-prompts/planner";
 import { coderPrompt } from "./system-prompts/coder";
 import i18n from "../lib/i18n";
@@ -18,6 +20,7 @@ import { verifierPrompt } from "./system-prompts/verifier";
 import { visualQAPrompt } from "./system-prompts/visual-qa";
 import type { Phase, Usage } from "@deskspawn/ai-core";
 import type { PipelineTierLevel } from "../types";
+import { FlowTestInputSchema, type FlowAssertion, type FlowStep, type FlowTestInput } from "./tools";
 
 // ── Timeouts ──────────────────────────────────────────────────────────────────
 
@@ -92,14 +95,14 @@ const PHASE_CONFIGS: Record<Phase, { stepLimit: number; maxContinuations: number
   planner:   { stepLimit: 8,  maxContinuations: 0 },
   coder:     { stepLimit: 20, maxContinuations: 2 },
   verifier:  { stepLimit: 15, maxContinuations: 0 },
-  visual_qa: { stepLimit: 5,  maxContinuations: 0 },
+  visual_qa: { stepLimit: 8,  maxContinuations: 0 },
 };
 
 const PHASE_TOOLS: Record<Phase, string[]> = {
   planner:   ["read_file", "list_files"],
   coder:     ["read_file", "list_files", "apply_artifact", "get_errors"],
   verifier:  ["read_file", "get_errors", "apply_artifact", "take_screenshot"],
-  visual_qa: ["take_screenshot", "read_file"],
+  visual_qa: ["take_screenshot", "read_file", "run_flow_test"],
 };
 
 // ── Agent Tier Table ──────────────────────────────────────────────────────────
@@ -160,6 +163,15 @@ export type PhaseErrorKind = 'timeout' | 'aborted' | 'network' | 'auth' | 'ratel
 /** visual_qa 判定の状態。 */
 export type QaVerdict = 'current' | 'stale' | 'not-run' | 'failed';
 
+/**
+ * Result state of the end-of-pipeline runtime flow gate.
+ * current = the flow gate passed against the final code.
+ * stale   = the flow gate passed, but the code changed afterwards.
+ * not-run = the runtime flow gate did not execute (its absence is not a pass).
+ * failed  = the flow gate ran and at least one assertion failed.
+ */
+export type FlowVerdict = 'current' | 'stale' | 'not-run' | 'failed';
+
 export interface PipelineResult {
   text: string;
   usage: Usage;
@@ -174,6 +186,10 @@ export interface PipelineResult {
    * failed  = visual_qa は実行されたが判定を返さなかった（例外 / タイムアウト / 空応答）。
    */
   qaVerdict: QaVerdict;
+  /** State of the end-of-pipeline runtime flow gate. 'not-run' is not a pass. */
+  flowVerdict: FlowVerdict;
+  /** Human-readable names of failed flow assertions; empty when none failed. */
+  flowFailures: string[];
   /** ループを中断した理由。'aborted' はユーザーの停止操作。 */
   interruptedBy?: 'timeout' | 'aborted' | 'error';
   /** パイプライン中に成功したファイル変更が1つでもあったか。 */
@@ -192,6 +208,7 @@ export interface PipelineHooks {
   onContinuation?: (phase: Phase, round: number, maxRounds: number) => void;
   onCheckpoint?: (phase: Phase, checkpointId: string) => void;
   onTriageResult?: (result: { level: number; reason: string }) => void;
+  onFlowCheck?: (criteria: FlowTestInput | null) => Promise<{ ran: boolean; passed: boolean; failures: string[] } | null>;
 }
 
 export interface PhaseRunResult {
@@ -202,7 +219,8 @@ export interface PhaseRunResult {
   hitLimit: boolean;
   stoppedReason: string;
   continuationCount: number;
-  plan?: string;
+  plan?: Record<string, unknown>;
+  flow?: { ran: boolean; passed: boolean; failures: string[] };
   /** エラーで停止した場合の失敗種別（成功時は undefined）。 */
   errorKind?: PhaseErrorKind;
   /**
@@ -223,7 +241,7 @@ function getSystemPrompt(phase: Phase, planContext?: string, simpleMode?: boolea
     case "planner": return plannerPrompt(simpleMode, language);
     case "coder": return coderPrompt(planContext, simpleMode, language, isDesktop);
     case "verifier": return verifierPrompt(simpleMode, language);
-    case "visual_qa": return visualQAPrompt(simpleMode, language);
+    case "visual_qa": return visualQAPrompt(simpleMode, language, planContext);
     default: return coderPrompt(planContext, simpleMode, language, isDesktop);
   }
 }
@@ -283,8 +301,59 @@ function formatPlanContext(plan: Record<string, unknown>): string {
       parts.push(`  [${type}] ${filePath} — ${purpose}`);
     }
   }
+  if (plan.acceptance) {
+    parts.push(`\nAcceptance criteria (runtime flow test):\n${JSON.stringify(plan.acceptance)}`);
+  }
 
   return parts.join("\n");
+}
+
+const FLOW_ACTIONS: readonly FlowStep['action'][] = ['click', 'type'];
+const FLOW_KINDS: readonly FlowAssertion['kind'][] = ['count', 'text-contains', 'sum', 'not-blank'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function extractAcceptance(plan: Record<string, unknown> | null): FlowTestInput | null {
+  if (!plan || !isRecord(plan.acceptance)) return null;
+  const acceptance = plan.acceptance;
+  if (!Array.isArray(acceptance.steps) || acceptance.steps.length === 0) return null;
+  if (!Array.isArray(acceptance.assertions) || acceptance.assertions.length === 0) return null;
+
+  const steps: FlowStep[] = [];
+  for (const raw of acceptance.steps) {
+    if (!isRecord(raw)) return null;
+    if (!FLOW_ACTIONS.includes(raw.action as FlowStep['action'])) return null;
+    if (typeof raw.target !== 'string' || !raw.target) return null;
+    if (raw.value !== undefined && typeof raw.value !== 'string') return null;
+    const step: FlowStep = { action: raw.action as FlowStep['action'], target: raw.target };
+    if (typeof raw.value === 'string') step.value = raw.value;
+    steps.push(step);
+  }
+
+  const assertions: FlowAssertion[] = [];
+  for (const raw of acceptance.assertions) {
+    if (!isRecord(raw)) return null;
+    if (typeof raw.label !== 'string' || !raw.label) return null;
+    if (!FLOW_KINDS.includes(raw.kind as FlowAssertion['kind'])) return null;
+    const kind = raw.kind as FlowAssertion['kind'];
+    const base = { label: raw.label, ...(typeof raw.selector === 'string' ? { selector: raw.selector } : {}) };
+    if (kind === 'not-blank') {
+      const assertion: FlowAssertion = { ...base, kind };
+      if (typeof raw.expected === 'boolean') assertion.expected = raw.expected;
+      assertions.push(assertion);
+      continue;
+    }
+    const assertion: FlowAssertion = { ...base, kind };
+    if (typeof raw.expected === 'string' || typeof raw.expected === 'number') {
+      assertion.expected = raw.expected;
+    }
+    assertions.push(assertion);
+  }
+
+  const parsed = FlowTestInputSchema.safeParse({ steps, assertions });
+  return parsed.success ? parsed.data : null;
 }
 
 // ── Phase Runner ──────────────────────────────────────────────────────────────
@@ -301,6 +370,11 @@ function didApplyArtifactSucceed(output: unknown): boolean {
   return Array.isArray(result.filesChanged) && result.filesChanged.length > 0;
 }
 
+function didFlowRun(output: unknown): output is { ran: boolean; passed?: unknown; failures?: unknown } {
+  if (!output || typeof output !== "object") return false;
+  return typeof (output as { ran?: unknown }).ran === "boolean";
+}
+
 function makeStepCallback(
   phase: Phase,
   stepManager: StepManager,
@@ -308,6 +382,7 @@ function makeStepCallback(
   collected: {
     toolCalls: Array<{ toolName: string; args: Record<string, unknown> }>;
     appliedChanges: boolean;
+    flow?: { ran: boolean; passed: boolean; failures: string[] };
   },
 ) {
   return (event: any) => {
@@ -327,6 +402,15 @@ function makeStepCallback(
     for (const tr of toolResults) {
       if (tr?.toolName === "apply_artifact" && didApplyArtifactSucceed(tr.output)) {
         collected.appliedChanges = true;
+      }
+      if (tr?.toolName === "run_flow_test" && didFlowRun(tr.output) && tr.output.ran === true) {
+        collected.flow = {
+          ran: true,
+          passed: tr.output.passed === true,
+          failures: Array.isArray(tr.output.failures)
+            ? tr.output.failures.filter((f: unknown): f is string => typeof f === 'string')
+            : [],
+        };
       }
     }
 
@@ -353,6 +437,7 @@ export async function runPhase(
   language?: string,
   isDesktop?: boolean,
   maxSteps?: number,
+  modelCompat?: ModelCompat,
 ): Promise<PhaseRunResult> {
   const systemPrompt = getSystemPrompt(phase, planContext, _simpleMode, language, isDesktop);
   const toolNames = getAllowedTools(phase);
@@ -364,6 +449,7 @@ export async function runPhase(
   const collected = {
     toolCalls: [] as Array<{ toolName: string; args: Record<string, unknown> }>,
     appliedChanges: false,
+    flow: undefined as { ran: boolean; passed: boolean; failures: string[] } | undefined,
   };
   const onStepFinish = makeStepCallback(phase, stepManager, hooks, collected);
 
@@ -386,8 +472,7 @@ export async function runPhase(
                 abortSignal: signal,
                 timeout: GENERATE_TIMEOUT_MS,
                 stopWhen: (opts) => stepManager.shouldStop(opts),
-                temperature: 0.2,
-                maxOutputTokens: 16384,
+                ...buildCallSettings(modelCompat, { temperature: 0.2, maxOutputTokens: 16384 }),
                 onStepFinish,
               }),
             signal,
@@ -441,12 +526,9 @@ export async function runPhase(
       }
     }
 
-    let plan: string | undefined;
+    let plan: Record<string, unknown> | undefined;
     if (phase === "planner") {
-      const parsedPlan = extractPlan(allResultText);
-      if (parsedPlan) {
-        plan = formatPlanContext(parsedPlan);
-      }
+      plan = extractPlan(allResultText) ?? undefined;
     }
 
     return {
@@ -458,6 +540,7 @@ export async function runPhase(
       stoppedReason,
       continuationCount: stepManager.continuationCount,
       plan,
+      flow: collected.flow,
       appliedChanges: collected.appliedChanges,
     };
   } catch (error: any) {
@@ -512,6 +595,7 @@ export async function runPhase(
       stoppedReason: "error",
       continuationCount: 0,
       errorKind,
+      flow: collected.flow,
       appliedChanges: collected.appliedChanges,
     };
   }
@@ -530,6 +614,7 @@ export async function runWithTriage(
   isDesktop?: boolean,
   maxSteps?: number,
   manualTier?: PipelineTierLevel | null,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   // 全体タイムアウト（10分）を UI の abort signal と合成してトリアージ以降の全生成に適用する
   const triageSignal = withPipelineTimeout(signal);
@@ -542,7 +627,7 @@ export async function runWithTriage(
     level = manualTier;
     hooks?.onTriageResult?.({ level, reason: "" });
   } else {
-    const triageResult = await triageRequest(requestMessages, model, triageSignal);
+    const triageResult = await triageRequest(requestMessages, model, triageSignal, modelCompat);
     hooks?.onTriageResult?.(triageResult);
     level = normalizeTierLevel(triageResult.level);
   }
@@ -555,6 +640,7 @@ export async function runWithTriage(
     level,
     tier.fixRounds,
     tier.dummyDataRegen,
+    modelCompat,
   );
 }
 
@@ -707,6 +793,7 @@ export async function runPipelineForLevel(
   triageLevel?: number,
   maxFixRounds = 0,
   dummyDataRegen = false,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   // Use the provided phase order or fall back to default
   const phases = initialPhases ?? ["planner", "coder", "verifier", "visual_qa"];
@@ -717,6 +804,7 @@ export async function runPipelineForLevel(
   // phaseQueue を使って動的に修正ラウンドを追加できるようにする
   const phaseQueue: Phase[] = [...phases];
   let planContext: string | undefined;
+  let plannerPlan: Record<string, unknown> | null = null;
   let accumulatedText = "";
   const totalUsage: Usage = { inputTokens: 0, outputTokens: 0 };
   let fixRound = 0;
@@ -733,6 +821,8 @@ export async function runPipelineForLevel(
   let executionIndex = 0;
   let lastFileChangeIndex = -1;
   let lastVisualQaIndex = -1;
+  let lastFlowIndex = -1;
+  let lastFlow: { ran: boolean; passed: boolean; failures: string[] } | null = null;
   let interruptedBy: 'timeout' | 'aborted' | 'error' | undefined;
 
   while (phaseQueue.length > 0) {
@@ -775,6 +865,7 @@ export async function runPipelineForLevel(
       language,
       isDesktop,
       maxSteps,
+      modelCompat,
     );
 
     hooks?.onPhaseEnd?.(phase, result);
@@ -784,6 +875,10 @@ export async function runPipelineForLevel(
     // visual_qa 判定が最終コードを指しているかを後段で構造的に判定するため。
     if (result.appliedChanges) {
       lastFileChangeIndex = currentIndex;
+    }
+    if (result.flow) {
+      lastFlow = result.flow;
+      lastFlowIndex = currentIndex;
     }
     // タイムアウト等で stoppedReason === "error" になった visual_qa は
     // 判定を返していないため記録しない（空テキストも判定とみなさない）。
@@ -803,7 +898,8 @@ export async function runPipelineForLevel(
     }
 
     if (phase === "planner" && result.plan) {
-      planContext = result.plan;
+      plannerPlan = result.plan;
+      planContext = formatPlanContext(result.plan);
     }
 
     if (result.text && (phase === "coder" || phase === "visual_qa")) {
@@ -893,11 +989,16 @@ export async function runPipelineForLevel(
       language,
       isDesktop,
       maxSteps,
+      modelCompat,
     );
     hooks?.onPhaseEnd?.(phase, refreshResult);
 
     executedPhases.push(phase);
     const refreshIndex = executionIndex;
+    if (refreshResult.flow) {
+      lastFlow = refreshResult.flow;
+      lastFlowIndex = refreshIndex;
+    }
     if (refreshResult.stoppedReason !== "error" && refreshResult.text.trim().length > 0) {
       lastVisualQaIndex = refreshIndex;
     }
@@ -925,12 +1026,43 @@ export async function runPipelineForLevel(
     qaVerdict = lastVisualQaIndex > lastFileChangeIndex ? "current" : "stale";
   }
 
+  let flowVerdict: FlowVerdict = 'not-run';
+  let flowFailures: string[] = [];
+  if (lastFlow) {
+    if (lastFlowIndex > lastFileChangeIndex) {
+      if (lastFlow.passed) {
+        flowVerdict = 'current';
+      } else {
+        flowVerdict = 'failed';
+        flowFailures = lastFlow.failures;
+      }
+    } else {
+      flowVerdict = 'stale';
+      if (!lastFlow.passed) flowFailures = lastFlow.failures;
+    }
+  } else if (interruptedBy === undefined) {
+    let hookResult: { ran: boolean; passed: boolean; failures: string[] } | null;
+    try {
+      hookResult = (await hooks?.onFlowCheck?.(extractAcceptance(plannerPlan))) ?? null;
+    } catch {
+      hookResult = null;
+    }
+    if (hookResult?.ran && hookResult.passed) {
+      flowVerdict = 'current';
+    } else if (hookResult?.ran && !hookResult.passed) {
+      flowVerdict = 'failed';
+      flowFailures = hookResult.failures;
+    }
+  }
+
   return {
     text: accumulatedText,
     usage: totalUsage,
     phases: executedPhases,
     failedPhases,
     qaVerdict,
+    flowVerdict,
+    flowFailures,
     interruptedBy,
     fileChangesApplied: lastFileChangeIndex !== -1,
   };
@@ -952,6 +1084,7 @@ export function runPipeline(
   isDesktop?: boolean,
   maxSteps?: number,
   triageLevel?: number,
+  modelCompat?: ModelCompat,
 ): Promise<PipelineResult> {
   return runPipelineForLevel(
     model, requestMessages, buildTools, signal, hooks, _simpleMode, language, isDesktop, maxSteps,
@@ -959,5 +1092,6 @@ export function runPipeline(
     triageLevel,
     PIPELINE_TIERS[5].fixRounds,
     PIPELINE_TIERS[5].dummyDataRegen,
+    modelCompat,
   );
 }

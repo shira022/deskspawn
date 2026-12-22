@@ -1,18 +1,18 @@
-# ADR-003: Node Sidecar（AI専業）と Rust Backend（実行・セキュリティ）の分離
+# ADR-003: Separate the Node sidecar (AI only) from the Rust backend (execution and security)
 
 ## Status
 accepted
 
 ## Context
-AI推論にはVercel AI SDKを使用したいが、これはNode.js/TypeScriptが本領である。一方、ファイル操作・シェル実行・APIキー管理などのセキュリティ境界はRust側に置くべきという設計判断があった。単一プロセスに全てを押し込むと、セキュリティ検証とAI機能開発が相互に干渉する。
+We wanted to use the Vercel AI SDK for AI inference, but this is where Node.js/TypeScript excels. On the other hand, there was a design decision that security boundaries such as file operations, shell execution and API key management should be placed on the Rust side. Cramming everything into a single process would cause security verification and AI feature development to interfere with each other.
 
 ## Decision
-アーキテクチャを2プロセスに分離する：
-- **Node Sidecar**：AI推論（AI SDK）・コード生成・プレビュー用Vite起動を担当。HTTP REST APIで提供
-- **Rust Backend（Tauri）**：ファイルI/O・シェル実行のパス検証（Security Server）・APIキーのキーチェーン管理・ウィンドウ管理を担当
+Split the architecture into two processes:
+- **Node sidecar**: responsible for AI inference (AI SDK), code generation, and launching Vite for previews. Provided as an HTTP REST API
+- **Rust backend (Tauri)**: responsible for file I/O, path validation for shell execution (Security Server), keychain management of API keys, and window management
 
 ## Consequences
-- AI機能とセキュリティ検証が独立して進化できる
-- Sidecarは `bun build --compile` で単一バイナリ化し配布が容易
-- プロセス間通信（HTTP）の契約管理が必要になる
-- ポート管理・起動順序の複雑さが増す
+- AI features and security verification can evolve independently
+- The sidecar is built into a single binary with `bun build --compile`, making distribution easy
+- Contract management for inter-process communication (HTTP) becomes necessary
+- Port management and startup ordering become more complex

@@ -4,8 +4,8 @@ DeskSpawn is an **AI-powered app development platform**. Describe what you
 want to build, and DeskSpawn generates the code, saves it as real files on
 disk, and shows you a live preview — all locally on your machine.
 
-The **desktop app** is the main product. A **browser demo** is available for
-evaluation.
+The **desktop app** is the product. The official site is a static marketing
+page with product details and download links.
 
 ---
 
@@ -57,28 +57,6 @@ On first launch you'll be prompted to configure an AI provider:
 
 Your generated apps are real files at `~/deskspawn/apps/<app-id>/`. Open them
 in any editor, or back them up by copying the folder.
-
----
-
-## Quick Start — Web Version (evaluation)
-
-1. Open the hosted web version in a Chromium-based browser (Chrome/Edge 105+).
-2. Configure an AI provider (your key stays in the browser's IndexedDB).
-3. Describe an app and watch it being generated in the sandboxed preview.
-
-> ⚠️ **The web version is for evaluation only.** Data is stored in the browser
-> (IndexedDB), which is less secure than the desktop app. For real work, use
-> the desktop app.
-
----
-
-## Browser Compatibility (web version)
-
-| Browser | Preview Support |
-|---------|----------------|
-| **Chrome 105+** | Full support (recommended) |
-| **Edge 105+** | Full support |
-| **Firefox / Safari** | Limited — preview (WebContainer) not available |
 
 ---
 

@@ -1,70 +1,75 @@
-# ADR-020: bun同梱の実装と初回環境チェック（ADR-011の実装）
+# ADR-020: Bundled bun implementation and first-run environment check (implements ADR-011)
 
 ## Status
-accepted（ADR-011 を実装し、初回展開の方式を「同梱バイナリを直接使う」に改める）
+accepted (implements ADR-011 and changes the first-run deployment approach to "use the bundled binary directly")
 
-> 実装は分割して着地させる。本ADRのうち **1・2項（同梱と解決順）は先行PR**、
-> **3・4項（初回環境チェックUIと限定IPC）は後続PR** で実装する。
+> Cross-reference only — this decision is unchanged: the first-run prerequisite list is now host-OS dependent
+> (Bun on every platform, WebView2 on Windows only). See ADR-026 for the platform-aware check and the
+> Windows-only automatic-setup guard.
+
+> The implementation lands in parts. Of this ADR, **items 1 and 2 (bundling and resolution order) are in a preceding PR**,
+> and **items 3 and 4 (first-run environment check UI and restricted IPC) are in a follow-up PR**.
 
 ## Context
 
-ADR-011 は「bun.exe をアプリに同梱し、初回起動時に `~/deskspawn/tools/bun/` へ展開する」と
-決定していたが、**実装は存在しなかった**（リポジトリ内に展開コードは無く、sidecar の解決順は
-`BUN_PATH` → `PATH` → 開発用レイアウトの3段階のみ）。その結果、配布ビルドは
-**ユーザーのPCに bun が入っていることを暗黙の前提**にしていた。
+ADR-011 decided to "bundle bun.exe with the app and deploy it to `~/deskspawn/tools/bun/` on first
+launch", but **the implementation did not exist** (there is no deployment code in the repository, and
+the sidecar resolution order was only the three stages `BUN_PATH` → `PATH` → development layout). As a result, the
+distributed build **implicitly assumed that bun was installed on the user's PC**.
 
-この状態で非エンジニアのユーザーが最初に遭遇するのは、次のような体験である。
+In this state, the first thing a non-engineer user runs into is an experience like the following.
 
-- 生成は成功するが、プレビュー開始時に `Bun 実行ファイルが見つかりません…` という
-  エラー文字列だけが出る（何をすればよいか分からない）。
-- 旧 `EnvCheckScreen`（未導入ツールの一覧＋wingetワンクリック導入UI）は 2026-06 に削除済みで、
-  i18n の `env.*`（ja/en 28キー）と Rust の `check_environment`（Node.js のみ判定）/
-  `check_winget` が**未使用の残骸**として残っているだけ。
-- 導入実行側の IPC `install_with_winget` は、任意パッケージを実行できるRCE面として
-  セキュリティ監査で削除済み（安易に元へ戻せない）。
+- Generation succeeds, but when starting the preview only an error string such as
+  `Bun executable not found…` appears (with no idea what to do about it).
+- The old `EnvCheckScreen` (a list of missing tools plus a one-click winget install UI) was deleted in 2026-06, and only
+  the i18n `env.*` keys (28 keys for ja/en) and Rust's `check_environment` (detects Node.js only) /
+  `check_winget` remain as **unused leftovers**.
+- The install-side IPC `install_with_winget` was removed during a security audit as an RCE surface that
+  could execute arbitrary packages (it cannot easily be restored).
 
-さらに winget の `Oven-sh.Bun` は **portable(zip) インストーラ**で、
-`%LOCALAPPDATA%\Microsoft\WinGet\Links` にリンクを作る方式のため、
-**インストール直後に起動中のアプリプロセスの PATH へは反映されない**（再起動が必要になる）。
+In addition, winget's `Oven-sh.Bun` is a **portable (zip) installer** that creates a link in
+`%LOCALAPPDATA%\Microsoft\WinGet\Links`, so **it is not reflected in the PATH of an already running
+app process right after installation** (a restart is required).
 
 ## Decision
 
-1. **bun.exe を Tauri の `externalBin` として同梱する。**
-   ビルド時に `scripts/fetch-bun.mjs` がピン留めしたバージョン（1.3.14）の公式zipを取得し、
-   SHA256 を検証して `src-tauri/binaries/bun-<target-triple>[.exe]` に配置する
-   （`binaries/` は .gitignore 済み。取得は冪等で、`--check` で存在検証のみ可能）。
-2. **実行時の解決順を一本化する**: `BUN_PATH` → 同梱（実行ファイルと同階層）→ `PATH` →
-   `~/.bun/bin` → winget Links → 開発用レイアウト。解決は **Rust が行い、sidecar 起動時に
-   `BUN_PATH` として渡す**（winget の PATH 反映ラグを待たずに動作する）。
-3. **初回起動に環境チェック画面を置く（デスクトップのみ）**。一覧に出すのは
-   **bun と WebView2 の2つだけ**とし、ビルド専用ツール（Node.js / pnpm / rustup /
-   VS Build Tools）は**表示しない**（利用者に不要な不安を与え、実際には使わないため）。
-   順序は「言語選択 → 環境チェック → AI設定 → メイン」で、全項目OKなら自動で次へ進む。
-4. **winget による導入はフォールバック**（同梱が見つからない/壊れている場合のみ）。
-   IPC は `kind` を **enum（bun | webview2）に限定**し、パッケージIDはRust内の定数、
-   シェル経由なしの固定引数配列で実行する。**任意パッケージを指定できるIPCは復活させない**。
-5. 画面文言は既存の i18n `env.*` を再利用し、ja/en 両方を揃える。検出結果には
-   「同梱 / PATH / 見つからない」の由来を出し、導入失敗時は手動リンクとコピー可能な
-   コマンドを提示する。
+1. **Bundle bun.exe as a Tauri `externalBin`.**
+   At build time `scripts/fetch-bun.mjs` fetches the official zip of the pinned version (1.3.14),
+   verifies the SHA256, and places it at `src-tauri/binaries/bun-<target-triple>[.exe]`
+   (`binaries/` is gitignored. Fetching is idempotent, and `--check` performs presence verification only).
+2. **Unify the runtime resolution order**: `BUN_PATH` → bundled (same directory as the executable) → `PATH` →
+   `~/.bun/bin` → winget Links → development layout. Resolution is **performed by Rust and passed as
+   `BUN_PATH` when launching the sidecar** (so it works without waiting for the winget PATH propagation lag).
+3. **Put an environment check screen on first launch (desktop only)**. The list shows
+   **only bun and WebView2**, and build-only tools (Node.js / pnpm / rustup /
+   VS Build Tools) are **not displayed** (they would give users unnecessary anxiety, and are not actually used).
+   The order is "language selection → environment check → AI settings → main", and if everything is OK it advances automatically.
+4. **Installing via winget is a fallback** (only when the bundled copy is missing or broken).
+   The IPC restricts `kind` to an **enum (bun | webview2)**, the package ID is a constant inside Rust,
+   and execution uses a fixed argument array with no shell. **Do not revive an IPC that accepts arbitrary packages**.
+5. Screen text reuses the existing i18n `env.*` keys, with both ja and en provided. Detection results
+   show the origin as "bundled / PATH / not found", and on install failure a manual link and a copyable
+   command are presented.
 
 ## Alternatives Considered
 
-- **winget のみ（同梱しない）**: インストーラサイズは増えないが、初回に約100MBのDL・
-  ネットワーク必須・数十秒待ち・PATH反映ラグの考慮が必要で、非エンジニアの初回体験として弱い。
-- **ADR-011 の「初回起動時に `~/deskspawn/tools/bun/` へ展開」**: 展開失敗時の復旧経路と
-  ディスク二重消費（同梱分＋展開分）が増える。同梱バイナリをそのまま実行すれば足りるため採用しない。
-- **PATH への追加のみ（現在の挙動）**: そもそも bun が無い環境では成立しない。
-- **旧 `install_with_winget` の復活（任意パッケージ）**: 任意コード実行面になるため却下（4項の限定IPCで代替）。
-- **生成アプリのプレビューを bun 非依存にする**: 生成物が `bun install` / `bun run dev` を
-  前提にしており、置き換えは別ADR級の設計変更になる。
+- **winget only (no bundling)**: the installer size does not grow, but the first run requires a ~100MB download,
+  a mandatory network, a wait of tens of seconds, and handling of the PATH propagation lag, which is weak as a
+  first-run experience for non-engineers.
+- **ADR-011's "deploy to `~/deskspawn/tools/bun/` on first launch"**: adds a recovery path for deployment failure and
+  doubles disk consumption (bundled copy plus deployed copy). Running the bundled binary directly is sufficient, so it is not adopted.
+- **Only adding to PATH (current behavior)**: does not work at all in an environment without bun.
+- **Reviving the old `install_with_winget` (arbitrary packages)**: rejected because it becomes an arbitrary code execution surface (replaced by the restricted IPC in item 4).
+- **Making generated app preview independent of bun**: the generated artifacts assume `bun install` / `bun run dev`,
+  and replacing that would be a design change on the scale of a separate ADR.
 
 ## Consequences
 
-- **初回体験**: ユーザーは何もインストールせずにプレビューまで到達できる（オフラインでも可）。
-- **サイズ**: インストーラが約40MB増える（bun.exe 約98MB・圧縮後）。MSIX/MSI/NSIS いずれも同様。
-- **更新**: 同梱bunの更新はリリース毎のバージョンピン変更＋`fetch-bun.mjs` のハッシュ更新で行う。
-- **セキュリティ**: 新設する導入IPCは kind 列挙のみで、パッケージID・引数はコード側で固定。
-  実行者は winget のみ。UIからの任意文字列が実行系に渡る経路を作らない。
-- **保守**: `BUN_PATH` を Rust が渡すため、sidecar 側の解決ロジックは「Web/dev 実行時の
-  フォールバック」に限定される（二重実装ではなく優先順位の違う保険）。
-- **未対応**: Web版（評価用）には影響しない。macOS配布は署名の都合で未提供のまま。
+- **First-run experience**: users can reach the preview without installing anything (works offline too).
+- **Size**: the installer grows by about 40MB (bun.exe is about 98MB, compressed). The same applies to MSIX/MSI/NSIS.
+- **Updates**: updating the bundled bun is done per release by changing the version pin and updating the hash in `fetch-bun.mjs`.
+- **Security**: the new install IPC only enumerates kind, with the package ID and arguments fixed in code.
+  The only executor is winget. No path is created where arbitrary strings from the UI reach an execution surface.
+- **Maintenance**: because Rust passes `BUN_PATH`, the resolution logic on the sidecar side is limited to
+  a "fallback for Web/dev execution" (not a duplicate implementation but an insurance policy with a different priority order).
+- **Not covered**: the Web version (for evaluation) is unaffected. macOS distribution remains unavailable due to signing constraints.

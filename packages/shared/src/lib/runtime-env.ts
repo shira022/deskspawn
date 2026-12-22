@@ -25,13 +25,21 @@ export interface RuntimeInstallProgress {
   line: string;
 }
 
+export interface SetupSupport {
+  /** winget is usable on this host. */
+  available: boolean;
+  /** winget-based auto setup applies to this host at all (Windows only). */
+  applicable: boolean;
+}
+
 export interface RuntimeEnvProvider {
   check(): Promise<RuntimeCheckItem[]>;
   install(kind: RuntimePrerequisiteKind): Promise<RuntimeCheckItem[]>;
   subscribeProgress(
     cb: (progress: RuntimeInstallProgress) => void,
   ): Promise<() => void>;
-  isWingetAvailable(): Promise<boolean>;
+  /** Single IPC round-trip: winget availability and platform applicability. */
+  getSetupSupport(): Promise<SetupSupport>;
 }
 
 let provider: RuntimeEnvProvider | null = null;

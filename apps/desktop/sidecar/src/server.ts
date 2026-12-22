@@ -20,6 +20,7 @@ import { createSerialQueue } from './install-queue.js';
 import { initMCPClients, closeMCPClients } from './mcp-client.js';
 import { findListeningPids, nextFallbackPort } from './port-utils.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { FLOW_HARNESS_ALLOWED_ORIGINS, patchViteConfigForFlowHarness } from './flow-harness.js';
 // preview import removed — no longer needed (no Tauri backend)
 
 // ── In-memory API key store (received from Rust backend, never from frontend) ─
@@ -498,13 +499,9 @@ if (!AUTH_TOKEN) {
 
 // CORS: DeskSpawn の WebView / 開発サーバー オリジンのみ許可。
 // 任意オリジン許可（cors() デフォルト）はブラウザタブ攻撃を許すため禁止。
-const ALLOWED_ORIGINS = [
-  'tauri://localhost',
-  'http://tauri.localhost',
-  'https://tauri.localhost',
-  'http://localhost:5173', // デスクトップ dev (tauri.conf.json devUrl)
-  'http://127.0.0.1:5173',
-  'http://localhost:5178', // Web 版 E2E dev サーバー
+const ALLOWED_ORIGINS: string[] = [
+  ...FLOW_HARNESS_ALLOWED_ORIGINS,
+  'http://localhost:5178',
   'http://127.0.0.1:5178',
 ];
 app.use(cors({ origin: ALLOWED_ORIGINS }));
@@ -610,7 +607,7 @@ function saveProjectsJson(projects: ProjectMeta[]) {
 }
 
 function createProjectDir(projectId: string, name: string): string {
-  const projectDir = path.join(PROJECTS_DIR, projectId);
+  const projectDir = path.join(PROJECTS_DIR, assertNoPathTraversal(projectId, 'projectId'));
   fs.mkdirSync(projectDir, { recursive: true });
 
   // Copy template files
@@ -985,10 +982,27 @@ function copyDir(src: string, dst: string) {
  * Ensure the project's Vite config ignores .deskspawn/ so checkpoint
  * file operations don't trigger unnecessary HMR full-page reloads.
  */
-function patchViteConfigForDotDeskspawn(projectDir: string) {
+export function patchViteConfigForDotDeskspawn(projectDir: string) {
   const viteConfigPath = path.join(projectDir, 'vite.config.ts');
   try {
-    if (!fs.existsSync(viteConfigPath)) return;
+    try {
+      if (fs.lstatSync(viteConfigPath).isSymbolicLink()) {
+        console.warn('[devserver] Refusing to patch symlinked vite.config.ts');
+        return;
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+      console.warn(`[devserver] Failed to inspect vite.config.ts:`, e);
+      return;
+    }
+
+    const projectRealPath = fs.realpathSync(projectDir);
+    const configRealPath = fs.realpathSync(viteConfigPath);
+    if (!configRealPath.startsWith(projectRealPath + path.sep)) {
+      console.warn('[devserver] Refusing to patch vite.config.ts outside project dir');
+      return;
+    }
+
     let content = fs.readFileSync(viteConfigPath, 'utf-8');
     // Only patch if the watch.ignored for .deskspawn is not already present
     if (content.includes('.deskspawn')) return;
@@ -999,7 +1013,7 @@ function patchViteConfigForDotDeskspawn(projectDir: string) {
     if (content.includes(search)) {
       const replacement = `${search},\n    watch: { ignored: ['**/.deskspawn/**'] }`;
       content = content.replace(search, replacement);
-      fs.writeFileSync(viteConfigPath, content, 'utf-8');
+      writeFileAtomic(projectDir, 'vite.config.ts', content);
       console.log(`[devserver] Patched vite.config.ts to ignore .deskspawn/`);
     }
   } catch (e) {
@@ -1256,6 +1270,7 @@ async function startWorkspaceDevServer(dir: string) {
   // Ensure the project's vite.config.ts ignores .deskspawn/ to prevent
   // unnecessary HMR reloads when checkpoints are created/restored.
   patchViteConfigForDotDeskspawn(dir);
+  patchViteConfigForFlowHarness(dir);
 
   // Host has no npm — use Bun (resolveBunPath() で解決, shell:false).
   // PORT env は vite に効かないため CLI オプションでポートを固定する
@@ -1451,7 +1466,7 @@ app.post('/projects/switch', (req, res) => {
       return;
     }
 
-    const projectDir = path.join(PROJECTS_DIR, projectId);
+    const projectDir = previewDir(projectId);
     if (!fs.existsSync(projectDir)) {
       res.status(404).json({ error: 'Project directory not found', errorCode: 'PROJECT_DIR_NOT_FOUND' });
       return;
@@ -1483,7 +1498,7 @@ function resolveAppDir(appId: string): string {
   if (!validateAppIdLike(appId)) {
     throw new Error('[sidecar] Invalid appId');
   }
-  return path.join(PROJECTS_DIR, appId);
+  return path.join(PROJECTS_DIR, assertNoPathTraversal(appId, 'appId'));
 }
 
 // Create a checkpoint for an app
@@ -1536,6 +1551,7 @@ app.post('/api/checkpoints/restore', async (req, res) => {
       return;
     }
     await executors.restoreCheckpoint(dir, checkpointId);
+    patchViteConfigForFlowHarness(dir);
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message, errorCode: 'CHECKPOINT_RESTORE_FAILED' });
@@ -1642,7 +1658,7 @@ app.delete('/projects/:id', (req, res) => {
     saveProjectsJson(projects);
 
     // Delete project directory
-    const projectDir = path.join(PROJECTS_DIR, id);
+    const projectDir = previewDir(id);
     if (fs.existsSync(projectDir)) {
       fs.rmSync(projectDir, { recursive: true, force: true });
       console.log(`[projects] Deleted project directory: ${projectDir}`);
@@ -2261,12 +2277,20 @@ app.get('/health', (_req, res) => {
 // directory (no preview/ copy). The frontend reads/writes files through Rust
 // IPC; preview endpoints only manage the dev server lifecycle.
 
+/** Reject traversal segments outright (defence in depth; ids are also format-checked first). */
+function assertNoPathTraversal(id: string, label: string): string {
+  if (id.includes('..') || id.includes('/') || id.includes('\\')) {
+    throw new Error(`[sidecar] Invalid ${label}`);
+  }
+  return id;
+}
+
 function previewDir(projectId: string): string {
   // High-1: パストラバーサル防御。path.join に渡す前に ID 形式を検証する。
   if (!validateAppIdLike(projectId)) {
     throw new Error('[sidecar] Invalid projectId');
   }
-  return path.join(PROJECTS_DIR, projectId);
+  return path.join(PROJECTS_DIR, assertNoPathTraversal(projectId, 'projectId'));
 }
 
 /** Write project files into the project dir (path-traversal safe).
@@ -2432,12 +2456,16 @@ app.post('/api/preview/sync', (req, res) => {
       res.status(400).json({ error: 'Invalid projectId', errorCode: 'INVALID_PROJECT_ID' });
       return;
     }
+    const dir = previewDir(projectId);
+    const reapplyFlowHarness = () => {
+      if (fs.existsSync(dir)) patchViteConfigForFlowHarness(dir);
+    };
     if (!files || typeof files !== 'object') {
       // デスクトップフロー: 実体を直接参照しているため同期不要。
+      reapplyFlowHarness();
       res.json({ synced: 0, desktopDirect: true });
       return;
     }
-    const dir = previewDir(projectId);
     const rootResolved = path.resolve(dir);
     for (const [rel, content] of Object.entries(files)) {
       const target = path.resolve(dir, rel);
@@ -2464,6 +2492,7 @@ app.post('/api/preview/sync', (req, res) => {
         return;
       }
     }
+    reapplyFlowHarness();
     res.json({ synced: Object.keys(files).length });
   } catch (e: any) {
     res.status(500).json({ error: e.message || String(e) });

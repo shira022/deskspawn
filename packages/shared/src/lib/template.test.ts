@@ -3,14 +3,14 @@ import { getTemplateFiles, DEFAULT_TEMPLATE_FILES } from "./template";
 import type { FileEntry } from "./storage-opfs";
 
 describe("getTemplateFiles", () => {
-  it("returns 15 file entries", () => {
+  it("returns 16 file entries", () => {
     const files = getTemplateFiles("ja");
-    expect(files.length).toBe(15);
+    expect(files.length).toBe(16);
   });
 
-  it("returns 15 file entries for English too", () => {
+  it("returns 16 file entries for English too", () => {
     const files = getTemplateFiles("en");
-    expect(files.length).toBe(15);
+    expect(files.length).toBe(16);
   });
 
   it("each entry has a path and content", () => {
@@ -41,6 +41,7 @@ describe("getTemplateFiles", () => {
       "src/App.tsx",
       "src/hooks/index.ts",
       "src/index.css",
+      "src/lib/app-data.ts",
       "src/lib/app-id.ts",
       "src/lib/storage-idb.ts",
       "src/lib/storage.ts",
@@ -215,8 +216,8 @@ describe("DEFAULT_TEMPLATE_FILES", () => {
     }
   });
 
-  it("has 15 entries", () => {
-    expect(DEFAULT_TEMPLATE_FILES.length).toBe(15);
+  it("has 16 entries", () => {
+    expect(DEFAULT_TEMPLATE_FILES.length).toBe(16);
   });
 
   it("contains Japanese locale content", () => {
@@ -227,49 +228,133 @@ describe("DEFAULT_TEMPLATE_FILES", () => {
 });
 
 describe("getTemplateFiles isDesktop (full-stack, ADR-010)", () => {
-  it("adds server.ts, db.ts and server.test.ts for desktop", () => {
-    const files = getTemplateFiles("ja", true);
+  function desktopFiles() {
+    return getTemplateFiles("ja", true);
+  }
+
+  function fileContent(path: string): string {
+    const file = desktopFiles().find((f) => f.path === path);
+    if (!file) throw new Error(`File not found: ${path}`);
+    return file.content;
+  }
+
+  it("adds the full-stack files for desktop", () => {
+    const files = desktopFiles();
     const paths = files.map((f) => f.path);
     expect(paths).toContain("src/server.ts");
     expect(paths).toContain("src/lib/db.ts");
+    expect(paths).toContain("src/lib/api.ts");
+    expect(paths).toContain("src/lib/app-data.ts");
     expect(paths).toContain("src/server.test.ts");
-    expect(files.length).toBe(18); // 15 base + 3 full-stack
+    expect(files.length).toBe(18); // 14 shared + 4 full-stack
   });
 
-  it("keeps the web template untouched (15 files, no server)", () => {
+  it("keeps the web template behaviourally identical (no server or API files)", () => {
     const web = getTemplateFiles("ja", false);
     const paths = web.map((f) => f.path);
-    expect(web.length).toBe(15);
+    expect(web.length).toBe(16);
     expect(paths).not.toContain("src/server.ts");
+    expect(paths).not.toContain("src/lib/api.ts");
+    expect(paths).toContain("src/lib/storage.ts");
+    expect(paths).toContain("src/lib/storage-idb.ts");
+  });
+
+  it("does not ship any storage-adapter file or IndexedDB wording in the desktop template", () => {
+    const paths = desktopFiles().map((f) => f.path);
+    expect(paths).not.toContain("src/lib/storage.ts");
+    expect(paths).not.toContain("src/lib/storage-api.ts");
+    expect(paths).not.toContain("src/lib/storage-idb.ts");
+    for (const file of desktopFiles()) {
+      expect(file.content, `${file.path} must not mention IndexedDB`).not.toContain("IndexedDB");
+    }
   });
 
   it("desktop package.json includes hono and bun-based scripts", () => {
-    const files = getTemplateFiles("ja", true);
-    const pkg = files.find((f) => f.path === "package.json")!.content;
-    const parsed = JSON.parse(pkg);
+    const parsed = JSON.parse(fileContent("package.json"));
     expect(parsed.dependencies.hono).toBeDefined();
     expect(parsed.scripts["dev:api"]).toContain("bun");
     expect(parsed.scripts.test).toBe("bun test");
   });
 
   it("desktop vite.config.ts proxies /api to the backend port", () => {
-    const files = getTemplateFiles("ja", true);
-    const vite = files.find((f) => f.path === "vite.config.ts")!.content;
+    const vite = fileContent("vite.config.ts");
     expect(vite).toContain('"/api"');
     expect(vite).toContain("http://localhost:4174");
     expect(vite).toContain("changeOrigin");
   });
 
   it("desktop server.ts is testable without a server (Hono app.request)", () => {
-    const files = getTemplateFiles("ja", true);
-    const server = files.find((f) => f.path === "src/server.ts")!.content;
+    const server = fileContent("src/server.ts");
+    expect(server).toContain("export function createApp(db: Database)");
+    expect(server).toContain("export const app = createApp(db)");
     expect(server).toContain("export default {");
     expect(server).toContain("hostname: \"127.0.0.1\"");
-    // Auto-start via default export; explicit Bun.serve would double-bind.
+    // Auto-start via default export; an explicit call would double-bind.
     expect(server).not.toContain("Bun.serve(");
     // The test file uses app.request() — no server needed.
-    const testFile = files.find((f) => f.path === "src/server.test.ts")!.content;
+    const testFile = fileContent("src/server.test.ts");
     expect(testFile).toContain(".request(");
+  });
+
+  it("desktop db.ts uses real tables and migrations, not a generic store", () => {
+    const db = fileContent("src/lib/db.ts");
+    expect(db).toContain("export const MIGRATIONS");
+    expect(db).toContain('id: "001_init"');
+    expect(db).toContain("id TEXT PRIMARY KEY");
+    expect(db).toContain("title TEXT NOT NULL");
+    expect(db).toContain("CREATE INDEX IF NOT EXISTS idx_notes_created_at ON notes(created_at)");
+    expect(db).toContain("PRAGMA foreign_keys = ON");
+    expect(db).toContain("db.transaction(");
+    expect(db).toContain("export function query<");
+    expect(db).toContain("export function get<");
+    expect(db).toContain("export function run(");
+  });
+
+  it("desktop template contains no generic-collection SQL, routes or adapter", () => {
+    for (const file of desktopFiles()) {
+      expect(file.content, `${file.path} must not contain an entries table`).not.toContain("entries");
+      expect(file.content, `${file.path} must not contain /api/data/`).not.toContain("/api/data/");
+      expect(file.content, `${file.path} must not contain ApiAdapter`).not.toContain("ApiAdapter");
+    }
+  });
+
+  it("desktop server.ts exposes the notes resource routes", () => {
+    const server = fileContent("src/server.ts");
+    expect(server).toContain("/api/health");
+    expect(server).toContain('app.get("/api/notes"');
+    expect(server).toContain('app.post("/api/notes"');
+    expect(server).toContain('app.patch("/api/notes/:id"');
+    expect(server).toContain('app.delete("/api/notes/:id"');
+    expect(server).toContain('{ error: "title is required" }, 400');
+    expect(server).toContain('{ error: "Not found" }, 404');
+  });
+
+  it("desktop server.test.ts uses :memory: and never targets ./data/app.db", () => {
+    const testFile = fileContent("src/server.test.ts");
+    expect(testFile).toContain('process.env.DATABASE_URL = ":memory:"');
+    expect(testFile).toContain('await import("./server")');
+    expect(testFile).toContain("migrate(db)");
+    expect(testFile).not.toContain("./data/app.db");
+  });
+
+  it("desktop app-data.ts calls /api/notes through the fixed api helper", () => {
+    const appData = fileContent("src/lib/app-data.ts");
+    expect(appData).toContain("'/api/notes'");
+    expect(appData).toContain("from './api'");
+    expect(appData).toContain("export async function listNotes");
+    expect(appData).toContain("export async function createNote");
+    expect(appData).toContain("export async function updateNote");
+    expect(appData).toContain("export async function deleteNote");
+    expect(fileContent("src/lib/api.ts")).toContain("api<T>");
+  });
+
+  it("desktop main.tsx renders directly while the web main.tsx initialises storage", () => {
+    expect(fileContent("src/main.tsx")).not.toContain("initStorage");
+    const web = getTemplateFiles("ja", false);
+    expect(web.find((f) => f.path === "src/main.tsx")!.content).toContain("initStorage");
+    const webData = web.find((f) => f.path === "src/lib/app-data.ts")!.content;
+    expect(webData).toContain("from './storage'");
+    expect(webData).toContain("getStorage()");
   });
 });
 

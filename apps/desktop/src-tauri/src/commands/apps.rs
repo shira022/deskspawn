@@ -70,7 +70,7 @@ fn write_registry(apps: &[AppMeta]) -> Result<(), String> {
 /// セキュリティ: 許可形式を `app-<32 hex>`（UUID v4）のみに限定することで、
 /// `..` や絶対パスを含む app_id によるパストラバーサルを構造的に排除する。
 /// （旧形式 `proj-*` / `app-<nanos>-<pid>` は 0.x 開発期のみで、正式リリース前）
-fn validate_app_id(app_id: &str) -> Result<(), String> {
+pub(crate) fn validate_app_id(app_id: &str) -> Result<(), String> {
     let ok_format = app_id.len() == 36
         && app_id.starts_with("app-")
         && app_id[4..].chars().all(|c| c.is_ascii_hexdigit());
@@ -545,7 +545,7 @@ pub fn import_app_zip(app: tauri::AppHandle) -> Result<AppMeta, String> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Failed to read zip entry: {}", e))?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| format!("Invalid zip entry name: {}", e))?.to_string();
 
         if entry.is_dir() {
             continue;

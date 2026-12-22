@@ -1,7 +1,7 @@
 {
   "name": "deskspawn-monorepo",
-  "version": "0.6.4",
-  "description": "AI-powered app development platform — desktop-first, with a browser demo",
+  "version": "0.7.0",
+  "description": "AI-powered app builder for Windows and Linux with a static marketing site (macOS development from source supported)",
   "private": true,
   "scripts": {
     "dev": "pnpm --filter web dev",
@@ -37,7 +37,8 @@
      "sharp": "^0.35.5",
      "source-map-js": "1.2.2",
      "cross-spawn": "^7.1.1",
-     "ws": "^8.23.0"
+     "ws": "^8.23.0",
+     "parse5": "^8.1.1"
     }
    }
 }

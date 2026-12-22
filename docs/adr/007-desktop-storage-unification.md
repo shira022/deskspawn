@@ -1,28 +1,28 @@
-# ADR-007: Desktopローカル保存の一元化（~/deskspawn）
+# ADR-007: Unify desktop local storage under ~/deskspawn
 
 ## Status
 accepted
 
 ## Context
-デスクトップ版は旧実装で、プロジェクト保存先が実行時カレントディレクトリ（cwd）に依存していた。実行環境によっては一時ドライブ（B: 等）に解決され、ユーザーデータが不安定な場所に保存されるリスクがあった。また、プロジェクト・設定・テンプレート・ツールが散在し、バックアップやクリーンアップの単位が不明確だった。
+In the old implementation of the desktop version, the project save location depended on the runtime current working directory (cwd). Depending on the execution environment it resolved to a temporary drive (B: etc.), carrying the risk that user data would be saved to an unstable location. In addition, projects, settings, templates and tools were scattered, making the unit for backup and cleanup unclear.
 
 ## Decision
-デスクトップ版の**すべてのローカルデータをホームディレクトリ配下の単一ルート `~/deskspawn/` に一元化**する（ADR-001〜006の履歴を踏まえたデスクトップ復活版の基盤決定）。
+**Unify all local data of the desktop version under the single root `~/deskspawn/` in the home directory** (a foundational decision for the revived desktop version, taking into account the history of ADR-001 through 006).
 
 ```
 ~/deskspawn/
-├── projects/          # プロジェクト実体（<id>/）
-├── templates/         # 初回展開テンプレート
-├── config/            # 設定JSON
-├── workspace/         # Rustワークスペース（B:問題の解消）
-├── tools/             # bun等の同梱ツール
-└── logs/              # sidecar/Rustログ
+├── projects/          # Project bodies (<id>/)
+├── templates/         # Templates unpacked on first launch
+├── config/            # Settings JSON
+├── workspace/         # Rust workspace (resolution of the B: problem)
+├── tools/             # Bundled tools such as bun
+└── logs/              # sidecar/Rust logs
 ```
 
-ルート解決はRust側の `engine/workspace.rs` に集約し、環境変数によるオーバーライド（`DESKSPAWN_ROOT`）もサポートする。
+Root resolution is consolidated in `engine/workspace.rs` on the Rust side, and override via environment variable (`DESKSPAWN_ROOT`) is also supported.
 
 ## Consequences
-- 実行時cwd依存のB:問題が解消され、保存先が常に安定
-- バックアップ・クリーンアップ・アンインストールが単一ディレクトリで完結
-- 旧保存先（OPFS / previewコピー）との二重管理が解消
-- 既存データは移行対象なしのため、クリーンアップのみで対応（ADR-016の廃棄決定）
+- The B: problem caused by dependence on the runtime cwd is resolved, and the save location is always stable
+- Backup, cleanup and uninstall are completed within a single directory
+- Dual management with the old save locations (OPFS / preview copies) is resolved
+- There is no existing data to migrate, so cleanup alone suffices (the disposal decision in ADR-016)

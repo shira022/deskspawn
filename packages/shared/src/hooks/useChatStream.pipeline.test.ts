@@ -32,6 +32,7 @@ const m = vi.hoisted(() => ({
   applyArtifact: vi.fn(),
   getErrors: vi.fn(),
   takeScreenshot: vi.fn(),
+  runFlowTest: vi.fn(),
   createCheckpoint: vi.fn(),
   setAppId: vi.fn(),
   listCheckpoints: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock("../engine/tool-executors", () => ({
   applyArtifact: m.applyArtifact,
   getErrors: m.getErrors,
   takeScreenshot: m.takeScreenshot,
+  run_flow_test: m.runFlowTest,
   createCheckpoint: m.createCheckpoint,
 }));
 
@@ -107,6 +109,7 @@ interface Hooks {
   onStepProgress?: (phase: string, progress: { step: number; maxSteps: number }) => void;
   onRateLimit?: (phase: string, retryCount: number, maxRetries: number, waitMs: number) => void;
   onContinuation?: (phase: string, round: number, maxRounds: number) => void;
+  onFlowCheck?: (criteria: unknown) => Promise<{ ran: boolean; passed: boolean; failures: string[] } | null>;
 }
 
 async function pipelineSuccess(
@@ -148,6 +151,7 @@ async function pipelineSuccess(
   await hooks?.onPhaseStart?.("visual_qa");
   hooks?.onPhaseDetail?.("verifier", "No errors found");
   hooks?.onPhaseDetail?.("visual_qa", "✅ PASS");
+  expect(await hooks?.onFlowCheck?.(null)).toBeNull();
 
   return {
     text: "パイプラインが完了しました",
@@ -155,6 +159,8 @@ async function pipelineSuccess(
     phases: ["planner", "coder", "verifier", "visual_qa"],
     failedPhases: [],
     qaVerdict: "current",
+    flowVerdict: "current",
+    flowFailures: [],
     fileChangesApplied: true,
   };
 }
@@ -211,6 +217,7 @@ beforeEach(() => {
     errors: [],
   });
   m.getErrors.mockResolvedValue([]);
+  m.runFlowTest.mockResolvedValue({ ran: true, passed: true, results: [], failures: [], notes: [] });
   m.takeScreenshot.mockResolvedValue({
     success: true,
     detectedIssues: [],
@@ -254,9 +261,11 @@ describe("useChatStream — パイプライン成功時の生成後処理", () =
     const { result, onCompleteCalls } = await runGeneration();
 
     expect(m.runWithTriage).toHaveBeenCalledTimes(1);
+    expect(m.runFlowTest).not.toHaveBeenCalled();
     expect(m.initMCPClients).toHaveBeenCalledTimes(1);
     expect(m.getModel).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "openai", apiKey: "sk-test" }),
+      expect.objectContaining({ protocol: expect.any(String) }),
     );
 
     const bot = botMessage();
@@ -366,8 +375,12 @@ describe("useChatStream — ツール実行の成否を stepLogs に記録する
     expect(bot.stepLogs?.[4].result).toContain("capture failed");
     expect(bot.stepLogs?.[2].result).toContain("❌ write failed");
 
-    // ツール失敗はサマリでは「ツールエラー件数」として扱われる
-    expect(bot.content).toContain("5 件のツールエラー");
+    // Tool failures are reported by name in the summary
+    expect(bot.content).toContain("生成中に次のツールでエラーが発生しました");
+    for (const tool of ["read_file", "list_files", "apply_artifact", "get_errors", "take_screenshot"]) {
+      expect(bot.content).toContain(tool);
+    }
+    expect(bot.content).not.toContain("5 件のツールエラー");
     expect(useAppStore.getState().agentStatus).toBe("complete");
     expect(onCompleteCalls).toBe(1);
   });
@@ -391,7 +404,8 @@ describe("useChatStream — ツール実行の成否を stepLogs に記録する
       filesChanged: [],
       errors: ["schema mismatch"],
     });
-    expect(bot.content).toContain("2 件のツールエラー");
+    expect(bot.content).toContain("apply_artifact, take_screenshot");
+    expect(bot.content).not.toContain("2 件のツールエラー");
   });
 
   it("take_screenshot の検出 Issue 数をサマリ行と detail の両方に残す", async () => {
@@ -456,6 +470,8 @@ describe("useChatStream — 失敗・中断の扱い", () => {
       phases: [],
       failedPhases: [],
       qaVerdict: "not-run",
+      flowVerdict: "not-run",
+      flowFailures: [],
       fileChangesApplied: false,
     });
 
@@ -559,5 +575,106 @@ describe("useChatStream — 履歴の引き渡しと多重起動ガード", () =
     expect(
       useAppStore.getState().messages.filter((msg) => msg.role === "assistant"),
     ).toHaveLength(1);
+  });
+});
+
+// ── 互換解決結果のパイプラインへの引き渡し ──────────────────────────────────────
+
+describe("useChatStream — 互換解決結果をパイプラインへ届ける", () => {
+  it("resolveModelCompat の結果を runWithTriage の最後の引数として渡す", async () => {
+    await runGeneration();
+
+    expect(m.runWithTriage).toHaveBeenCalledTimes(1);
+    const triageCall = m.runWithTriage.mock.calls[0];
+    const compatArg = triageCall[triageCall.length - 1];
+
+    // getModel に渡したのと同じ互換解決結果が末尾引数として届くこと。
+    expect(compatArg).toBe(m.getModel.mock.calls[0][1]);
+    expect(compatArg).toMatchObject({
+      protocol: expect.any(String),
+      supportsTemperature: expect.any(Boolean),
+      source: expect.any(String),
+    });
+  });
+});
+
+describe("useChatStream — runtime flow gate wiring", () => {
+  it("runs the real executor with the gate criteria and maps the result", async () => {
+    const criteria = {
+      steps: [{ action: "click", target: "text=Save" }],
+      assertions: [{ label: "one row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+    };
+    m.runFlowTest.mockResolvedValue({
+      ran: true, passed: false, results: [], failures: ["one row"], notes: [],
+    });
+    m.runWithTriage.mockImplementation(async (_model, _messages, _buildTools, _signal, _simple, _lang, hooks?: Hooks) => {
+      hooks?.onPhaseDetail?.("coder", "Created files");
+      const gate = await hooks?.onFlowCheck?.(criteria);
+      return {
+        text: "done",
+        usage: { inputTokens: 1, outputTokens: 1 },
+        phases: ["coder"],
+        failedPhases: [],
+        qaVerdict: "not-run",
+        flowVerdict: gate?.passed ? "current" : "failed",
+        flowFailures: gate?.failures ?? [],
+        fileChangesApplied: true,
+      };
+    });
+
+    await runGeneration();
+
+    expect(m.runFlowTest).toHaveBeenCalledWith(criteria);
+    expect(botMessage().content).toContain("one row");
+  });
+
+  it("flowVerdict: 'current' とツールエラー → 成功行とツールエラー行の両方を出す", async () => {
+    m.readFile.mockRejectedValue(new Error("ENOENT: no such file"));
+
+    await runGeneration();
+
+    const content = botMessage().content;
+    expect(content).toContain("✅ **ステータス**: 正常に生成されました");
+    expect(content).toContain("生成中に次のツールでエラーが発生しました: read_file");
+    expect(content.indexOf("✅ **ステータス**: 正常に生成されました")).toBeLessThan(
+      content.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
+  });
+
+  it("flowVerdict: 'failed' とツールエラー → 失敗行・箇条書き・ツールエラー行の順に出す", async () => {
+    m.readFile.mockRejectedValue(new Error("ENOENT: no such file"));
+    m.runWithTriage.mockImplementation(async (...args: unknown[]) => {
+      const result = await (pipelineSuccess as (...rest: unknown[]) => Promise<Record<string, unknown>>)(...args);
+      return { ...result, flowVerdict: "failed", flowFailures: ["one row", "amount filled"] };
+    });
+
+    await runGeneration();
+
+    const content = botMessage().content;
+    expect(content).toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+    expect(content).toContain("- one row");
+    expect(content).toContain("- amount filled");
+    expect(content).toContain("生成中に次のツールでエラーが発生しました: read_file");
+    expect(content.indexOf("❌ **ステータス**: 生成完了（動作検証に失敗）")).toBeLessThan(
+      content.indexOf("- one row"),
+    );
+    expect(content.indexOf("- amount filled")).toBeLessThan(
+      content.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
+  });
+
+  it("flowVerdict: 'not-run' とツールエラー → 従来どおりツールエラー行のみ", async () => {
+    m.readFile.mockRejectedValue(new Error("ENOENT: no such file"));
+    m.runWithTriage.mockImplementation(async (...args: unknown[]) => {
+      const result = await (pipelineSuccess as (...rest: unknown[]) => Promise<Record<string, unknown>>)(...args);
+      return { ...result, flowVerdict: "not-run" };
+    });
+
+    await runGeneration();
+
+    const content = botMessage().content;
+    expect(content).toContain("生成中に次のツールでエラーが発生しました: read_file");
+    expect(content).not.toContain("✅ **ステータス**: 正常に生成されました");
+    expect(content).not.toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
   });
 });

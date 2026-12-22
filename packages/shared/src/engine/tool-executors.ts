@@ -16,6 +16,16 @@ import {
 import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
+import type { FlowAssertion, FlowTestInput } from "./tools";
+import {
+  FLOW_IFRAME_UNAVAILABLE_NOTE,
+  runFlowTestViaPostMessage,
+  type FlowAssertionResult,
+  type FlowTestResult,
+} from "./flow-harness";
+
+// Preserves the pre-ADR-027 export surface for downstream consumers.
+export type { FlowAssertionResult, FlowTestResult } from "./flow-harness";
 
 // ── App ID management ──────────────────────────────────────────────────────
 
@@ -186,6 +196,9 @@ export function sanitizeIdentifier(raw: string): string {
   return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
 }
 
+export const DESKTOP_CRUD_TEMPLATE_ERROR =
+  'The "crud" template is web-only and is not available in desktop apps: the desktop template does not ship src/lib/storage.ts, so generated getStorage() hooks would have broken imports. For desktop apps, model each entity as a real SQLite table with append-only migrations in src/lib/db.ts and expose one REST resource per entity under /api/<plural> in src/server.ts (ADR-025). Write that code with mode="file" actions instead of a template action.';
+
 /**
  * CRUDテンプレートアクションを実行する。
  * IndexedDBストレージアダプター用のTypeScriptフックを生成する。
@@ -195,6 +208,10 @@ export function sanitizeIdentifier(raw: string): string {
  * コード注入を防止）。生成後は checkTsSecurity で危険パターンを再検証する。
  */
 async function executeTemplateAction(pid: string, action: TemplateAction, result: ApplyResult): Promise<void> {
+  if (isDesktopEnv()) {
+    throw new Error(DESKTOP_CRUD_TEMPLATE_ERROR);
+  }
+
   const { tableName, columns: rawColumns } = action;
   const AUTO_COLUMNS = ["created_at", "updated_at"];
   // 補間前に必ずサニタイズ。列名はスネークケース化 → ID 化の順で正規化する
@@ -876,6 +893,227 @@ async function detectIframeErrors(iframe: HTMLIFrameElement): Promise<DetectedIs
 /** setTimeout ベースのスリープ（テストで fake timers 化できるよう分離） */
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
+
+// ── Runtime Flow Test ──────────────────────────────────────────────────────────
+
+type FlowWindow = Window & {
+  HTMLInputElement: typeof HTMLInputElement;
+  HTMLTextAreaElement: typeof HTMLTextAreaElement;
+  HTMLSelectElement: typeof HTMLSelectElement;
+  Event: typeof Event;
+  MouseEvent: typeof MouseEvent;
+};
+
+const FLOW_LABEL_SELECTOR =
+  'button, a, [role="button"], [role="link"], input[type="submit"], input[type="button"]';
+
+function flowTargetLabel(el: Element): string {
+  if (el.tagName.toLowerCase() === 'input') {
+    return ((el as HTMLInputElement).value || '').trim();
+  }
+  return (el.textContent || '').trim();
+}
+
+function safeQuery(doc: Document, selector: string): Element | null {
+  try {
+    return doc.querySelector(selector);
+  } catch {
+    return null;
+  }
+}
+
+function safeQueryAll(doc: Document, selector: string): Element[] {
+  try {
+    return Array.from(doc.querySelectorAll(selector));
+  } catch {
+    return [];
+  }
+}
+
+export function resolveFlowTarget(doc: Document, target: string): Element | null {
+  if (target.startsWith('text=')) {
+    const label = target.slice('text='.length).trim();
+    if (!label) return null;
+    const candidates = safeQueryAll(doc, FLOW_LABEL_SELECTOR);
+    const exact = candidates.find((el) => flowTargetLabel(el) === label);
+    if (exact) return exact;
+    return candidates.find((el) => flowTargetLabel(el).includes(label)) ?? null;
+  }
+  return safeQuery(doc, target);
+}
+
+function firstNumber(text: string): number | null {
+  const normalized = text.replace(/(\d),(?=\d)/g, '$1');
+  const match = normalized.match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+export function evaluateFlowAssertion(doc: Document, a: FlowAssertion): FlowAssertionResult {
+  const base = { label: a.label, kind: a.kind, expected: a.expected };
+  switch (a.kind) {
+    case 'count': {
+      if (!a.selector || typeof a.expected === 'boolean') return { ...base, actual: undefined, passed: false };
+      const actual = safeQueryAll(doc, a.selector).length;
+      return { ...base, actual, passed: actual === Number(a.expected) };
+    }
+    case 'text-contains': {
+      if (!a.selector) return { ...base, actual: undefined, passed: false };
+      if (a.expected === undefined || a.expected === null || typeof a.expected === 'boolean') {
+        return { ...base, actual: undefined, passed: false };
+      }
+      const text = safeQuery(doc, a.selector)?.textContent ?? '';
+      return { ...base, actual: text, passed: text.includes(String(a.expected)) };
+    }
+    case 'sum': {
+      if (!a.selector || typeof a.expected === 'boolean') return { ...base, actual: undefined, passed: false };
+      let actual = 0;
+      for (const el of safeQueryAll(doc, a.selector)) {
+        const raw = el.getAttribute('data-value') ?? el.textContent ?? '';
+        const value = firstNumber(raw);
+        if (value !== null && Number.isFinite(value)) actual += value;
+      }
+      const expected = Number(a.expected);
+      return { ...base, actual, passed: Number.isFinite(expected) && Math.abs(actual - expected) <= 0.01 };
+    }
+    case 'not-blank': {
+      let raw: string;
+      if (a.selector !== undefined) {
+        const el = safeQuery(doc, a.selector);
+        if (!el) return { ...base, actual: undefined, passed: false };
+        const tag = el.tagName.toLowerCase();
+        raw = tag === 'input' || tag === 'textarea' || tag === 'select'
+          ? String((el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value ?? '')
+          : (el.textContent ?? '');
+      } else {
+        const body = doc.body;
+        raw = body?.innerText ?? body?.textContent ?? '';
+      }
+      const trimmed = raw.trim();
+      return { ...base, actual: trimmed, passed: (trimmed.length > 0) === (a.expected !== false) };
+    }
+  }
+}
+
+async function settleAfterStep(win: Window): Promise<void> {
+  const nextFrame = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (typeof win.requestAnimationFrame === 'function') {
+        win.requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 16);
+      }
+    });
+  await Promise.race([nextFrame(), delay(100)]);
+  await Promise.race([nextFrame(), delay(100)]);
+  await delay(60);
+}
+
+function typeIntoTarget(win: FlowWindow, el: Element, value: string): void {
+  const tag = el.tagName.toLowerCase();
+  const ctor =
+    tag === 'input'
+      ? win.HTMLInputElement
+      : tag === 'textarea'
+        ? win.HTMLTextAreaElement
+        : tag === 'select'
+          ? win.HTMLSelectElement
+          : null;
+  const descriptor = ctor ? Object.getOwnPropertyDescriptor(ctor.prototype, 'value') : null;
+  if (descriptor?.set) {
+    descriptor.set.call(el, value);
+  } else {
+    (el as HTMLInputElement).value = value;
+  }
+  el.dispatchEvent(new win.Event('input', { bubbles: true }));
+  el.dispatchEvent(new win.Event('change', { bubbles: true }));
+}
+
+export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult> {
+  const unavailable: FlowTestResult = {
+    ran: false,
+    passed: false,
+    results: [],
+    failures: [],
+    notes: [FLOW_IFRAME_UNAVAILABLE_NOTE],
+  };
+
+  const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
+  if (!iframe) return unavailable;
+
+  const src = iframe.src;
+  if (!src) return unavailable;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(src, window.location.href);
+  } catch {
+    return unavailable;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return unavailable;
+  const sameOrigin = parsed.origin === window.location.origin;
+
+  const desktop = isDesktopEnv();
+  if (!sameOrigin) {
+    return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
+  }
+
+  let win: FlowWindow | null;
+  let doc: Document | null;
+  try {
+    win = iframe.contentWindow as FlowWindow | null;
+    doc = iframe.contentDocument ?? win?.document ?? null;
+  } catch {
+    return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
+  }
+  if (!win || !doc) return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
+
+  const notes: string[] = [];
+  for (const step of input.steps) {
+    try {
+      const el = resolveFlowTarget(doc, step.target);
+      if (!el) {
+        notes.push(`flow target not found: ${step.target}`);
+        await settleAfterStep(win);
+        continue;
+      }
+      if (step.action === 'click') {
+        const clickable = el as Element & { click?: () => void };
+        if (typeof clickable.click === 'function') {
+          clickable.click();
+        } else {
+          el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
+        }
+      } else {
+        (el as HTMLElement).focus?.();
+        typeIntoTarget(win, el, step.value ?? '');
+      }
+      await settleAfterStep(win);
+    } catch (e: any) {
+      notes.push(`flow step failed: ${e?.message || e}`);
+    }
+  }
+
+  const results: FlowAssertionResult[] = [];
+  const failures: string[] = [];
+  for (const assertion of input.assertions) {
+    let result = evaluateFlowAssertion(doc, assertion);
+    for (let attempt = 1; attempt < 3 && !result.passed; attempt++) {
+      await delay(150);
+      result = evaluateFlowAssertion(doc, assertion);
+    }
+    results.push(result);
+    if (!result.passed) failures.push(assertion.label);
+  }
+
+  const errors = (win as unknown as { __deskspawn_errors?: unknown }).__deskspawn_errors;
+  if (Array.isArray(errors)) {
+    for (const error of errors.slice(-10)) notes.push(String(error));
+  }
+
+  return { ran: true, passed: failures.length === 0, results, failures, notes };
+}
+
+export const run_flow_test = runFlowTest;
 
 /**
  * iframe のドキュメントが実際に描画されたかを判定する。

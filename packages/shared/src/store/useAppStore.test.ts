@@ -65,6 +65,7 @@ vi.mock("../engine/tool-executors", () => {
     listCheckpoints: vi.fn().mockResolvedValue([]),
     persistChatHistory: vi.fn().mockResolvedValue(true),
     loadChatHistory: vi.fn().mockResolvedValue([]),
+    run_flow_test: vi.fn(async () => ({ ran: true, passed: true, results: [], failures: [], notes: [] })),
   };
   Object.assign(mockEngineFns, fns);
   return fns;

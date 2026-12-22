@@ -1,148 +1,148 @@
-# Microsoft Store 更新手順（MSIX フルパッケージ）
+# Microsoft Store Update Runbook (MSIX full package)
 
-DeskSpawn は Microsoft Store に **MSIX フルパッケージ**で公開されている（決定の背景は ADR-0017）。
-このドキュメントは「次バージョンを Store に提出する」ときの手順で、リポジトリ側のコマンドと Windows 側の作業を順に並べたもの。
+DeskSpawn is published to the Microsoft Store as an **MSIX full package** (rationale for the decision: ADR-017).
+This document is the procedure for "submitting the next version to the Store", laying out the repository-side commands and the Windows-side work in order.
 
-- パッケージ定義（Identity・tiles）: `apps/desktop/store/msix/`
-- ステージング＋pack: `scripts/build-msix.mjs`
-- 対象プラットフォーム: **x64 のみ**（arm64 は提出しない）
+- Package definition (Identity, tiles): `apps/desktop/store/msix/`
+- Staging + pack: `scripts/build-msix.mjs`
+- Target platform: **x64 only** (arm64 is not submitted)
 
-> ⚠️ **提出（送信）操作は対外アクション**。パッケージ生成・ローカル検証までは自動化してよいが、
-> Partner Center の「レビューへ送信」は必ず人が実行する。
+> ⚠️ **Submit (send) operations are outward-facing actions**. Generating the package and local verification may be automated,
+> but "Submit for review" in Partner Center must always be performed by a human.
 
 ---
 
-## 0. 前提（Windows ホスト側）
+## 0. Prerequisites (Windows host side)
 
-| ツール | 用途 |
+| Tool | Purpose |
 |---|---|
-| Rust（MSVC ターゲット）＋ VS Build Tools | Tauri 本体のビルド |
+| Rust (MSVC target) + VS Build Tools | Building the Tauri application itself |
 | `cargo install tauri-cli --locked` | `cargo-tauri build` |
-| Bun | サイドカーのビルド・プレビュー |
-| `winapp` CLI（`winget install microsoft.winappcli --source winget`） | MSIX のステージング初期化と pack |
+| Bun | Sidecar build and preview |
+| `winapp` CLI (`winget install microsoft.winappcli --source winget`) | MSIX staging initialization and pack |
 
-パッケージ定義そのものはリポジトリに入っているため、`winapp init` をやり直す必要はない。
+The package definition itself is in the repository, so there is no need to redo `winapp init`.
 
 ---
 
-## 1. バージョンを確定する（WSL）
+## 1. Fix the version (WSL)
 
 ```bash
-python3 scripts/set-version.py X.Y.Z          # manifest の Version は X.Y.Z.0 に自動変換される
+python3 scripts/set-version.py X.Y.Z          # The manifest Version is automatically converted to X.Y.Z.0
 
-# ⚠️ Cargo.lock の deskspawn-desktop は対象外（意図的）。cargo に依存解決を再検証させる:
-#    これを忘れると check-versions.mjs が Cargo.lock の不一致で必ず FAIL する。
+# ⚠️ deskspawn-desktop in Cargo.lock is out of scope (intentional). Make cargo re-verify dependency resolution:
+#    If you forget this, check-versions.mjs will always FAIL on the Cargo.lock mismatch.
 (cd apps/desktop/src-tauri && cargo update -p deskspawn-desktop)
 
-node scripts/check-versions.mjs               # 全定義箇所が一致しているか
+node scripts/check-versions.mjs               # whether every definition site agrees
 ```
 
-- MSIX のバージョンは **4 桁で単調増加が必須**（Store が拒否する）。`X.Y.Z` の Z を必ず上げる。
-- 対象には root / web / desktop / sidecar / `packages/*` / `tauri.conf.json` /
-  `Cargo.toml` / `Cargo.lock` / `apps/desktop/store/msix/Package.appxmanifest` が含まれる。
+- The MSIX version **must be 4 digits and monotonically increasing** (the Store rejects otherwise). Always bump Z in `X.Y.Z`.
+- The targets include root / web / desktop / sidecar / `packages/*` / `tauri.conf.json` /
+  `Cargo.toml` / `Cargo.lock` / `apps/desktop/store/msix/Package.appxmanifest`.
 
-## 2. フロントとゲートを回す（WSL）
+## 2. Run the frontend and the gates (WSL)
 
 ```bash
-pnpm --filter desktop build                   # Tauri の frontendDist（apps/desktop/dist）
-pnpm test:scripts                             # スクリプト群のユニット（build-msix / check-versions を含む）
-pnpm exec eslint .                            # 0 errors が合格条件（warnings は許容）
-pnpm --filter web test                        # 共有コードのユニット
+pnpm --filter desktop build                   # Tauri's frontendDist (apps/desktop/dist)
+pnpm test:scripts                             # unit tests for the scripts (including build-msix / check-versions)
+pnpm exec eslint .                            # passing condition is 0 errors (warnings are tolerated)
+pnpm --filter web test                        # unit tests for shared code
 ```
 
-Windows では `beforeBuildCommand` を空にする override（`{"build":{"beforeBuildCommand":""}}`）を使うため、
-**フロントは必ず WSL 側でビルドして dist を持ち込む**。
+On Windows we use an override that empties `beforeBuildCommand` (`{"build":{"beforeBuildCommand":""}}`), so
+**always build the frontend on the WSL side and carry the dist over**.
 
-## 3. Windows ステージングへ同期（WSL → ホスト）
+## 3. Sync to Windows staging (WSL → host)
 
-リポジトリの真実は WSL 側にあり、ホスト側は rsync ミラー。除外を忘れると staging 専用物が消えたり、
-逆にサイドカーが消えて後段が落ちる。
+The source of truth is on the WSL side; the host side is an rsync mirror. If you forget the exclusions, staging-only
+artifacts get deleted, or conversely the sidecar disappears and later steps fail.
 
 ```bash
 rsync -a --delete --exclude node_modules --exclude .git --exclude target \
       --exclude "apps/desktop/src-tauri/binaries" \
       <repo>/ <staging>/
-rsync -a apps/desktop/dist/ <staging>/apps/desktop/dist/     # dist は上書きで別途同期
+rsync -a apps/desktop/dist/ <staging>/apps/desktop/dist/     # dist is synced separately by overwrite
 ```
 
-## 4. Windows 側でビルド（ホスト）
+## 4. Build on the Windows side (host)
 
 ```powershell
-# 実行中インスタンスを必ず落とす（exe がロックされると最終コピーだけ失敗する）
+# Always kill running instances (if the exe is locked, only the final copy fails)
 Get-Process | Where-Object { $_.ProcessName -match 'deskspawn' } | Stop-Process -Force
 
-# サイドカー（PATH に bun と .cargo\bin を通す。cwd は apps/desktop）
+# Sidecar (put bun and .cargo\bin on PATH. cwd is apps/desktop)
 $env:PATH = 'C:\Users\<user>\dev\tools\bun\bun-windows-x64;C:\Users\<user>\.cargo\bin;' + $env:PATH
 Set-Location 'C:\Users\<user>\dev\deskspawn-staging\apps\desktop'
 bun scripts/build-sidecar.mjs
 
-# Tauri 本体（cwd は src-tauri。検証目的なら --no-bundle でバンドル生成を省略）
+# Tauri application itself (cwd is src-tauri. For verification purposes use --no-bundle to skip bundle generation)
 Set-Location 'C:\Users\<user>\dev\deskspawn-staging\apps\desktop\src-tauri'
 
-# beforeBuildCommand を空にする override は **リポジトリに存在しない**（staging で手動作成するファイル）。
-# rsync --delete のたびに消えるため、ビルドの直前に毎回作り直す。
-#   ⚠️ PowerShell のシングルクォート内なら `"` はそのまま書ける（`\"` と書くとバックスラッシュが残り無効な JSON になる）。
+# The override that empties beforeBuildCommand **does not exist in the repository** (a file created manually in staging).
+# It disappears on every rsync --delete, so recreate it each time right before the build.
+#   ⚠️ Inside PowerShell single quotes you can write `"` as-is (writing `\"` leaves the backslash and produces invalid JSON).
 Set-Content -Path 'tauri.build-override.json' -Value '{"build":{"beforeBuildCommand":""}}' -Encoding UTF8
 
 C:\Users\<user>\.cargo\bin\cargo-tauri.exe build --no-bundle --config tauri.build-override.json
 ```
 
-## 5. MSIX をステージングして pack する
+## 5. Stage and pack the MSIX
 
 ```bash
-# リポジトリ root（WSL でも Windows でも可）。ステージングのみ:
+# Repository root (either WSL or Windows is fine). Staging only:
 node scripts/build-msix.mjs
 
-# 出力される winapp pack コマンドを確認してから、pack まで実行:
-node scripts/build-msix.mjs --pack              # 自己署名証明書を生成して署名
-node scripts/build-msix.mjs --pack --no-sign    # Store 提出用（Store が再署名する）
+# Check the emitted winapp pack command, then run through pack:
+node scripts/build-msix.mjs --pack              # generate a self-signed certificate and sign
+node scripts/build-msix.mjs --pack --no-sign    # for Store submission (the Store re-signs)
 ```
 
-生成されるもの:
+What gets generated:
 
 ```
-apps/desktop/src-tauri/target/msix-stage/            # manifest（バージョン書換済み）+ Assets + payload
+apps/desktop/src-tauri/target/msix-stage/            # manifest (version already rewritten) + Assets + payload
 apps/desktop/src-tauri/target/msix-stage/<Name>_<X.Y.Z.0>_x64.msix
 ```
 
-- payload は本体 exe ＋ サイドカー（`deskspawn-sidecar.exe` と `deskspawn-sidecar-x86_64-pc-windows-msvc.exe` の**両名**）。
-- ステージングは**許可リスト方式**（manifest と `Assets/*.png` のみ）。バックアップディレクトリなどを混入させない。
-- 出力 .msix は **`--output` で常にステージ先の中に固定**される（winapp 既定の「カレントディレクトリ出力」に依存しない）。
-  `--pack` 実行後にスクリプトが出力の**存在**を検証し（無ければ exit 1）、サイズは表示のみ
-  （合否判定はしない）。
+- The payload is the main exe plus the sidecar (**both names**: `deskspawn-sidecar.exe` and `deskspawn-sidecar-x86_64-pc-windows-msvc.exe`).
+- Staging uses an **allowlist approach** (only the manifest and `Assets/*.png`). Do not let backup directories etc. get mixed in.
+- The output .msix is **always pinned inside the stage destination via `--output`** (it does not depend on winapp's default "output to the current directory").
+  After running `--pack` the script verifies the output's **existence** (exit 1 if missing); size is display-only
+  (no pass/fail judgement).
 
-### 実測（2026-10-16 / winapp 0.7.1 / WSL の node v26）
+### Measurements (2026-10-16 / winapp 0.7.1 / WSL's node v26)
 
-- **この環境では node は WSL にのみ、winapp は Windows にのみ入っている**。それでも上の 3 行は
-  WSL のリポジトリからそのまま実行できる: 非 Windows 環境ではスクリプトが `winapp.exe` を
-  **直接 spawn** し（WSL の interop PATH で解決できることを実測済み。PowerShell は経由しない）、
-  `/mnt/c/...` を `C:\...` に変換した Windows 形式パスを argv で渡す。
-- pack は 214.4 MiB のステージから **約 9 秒 / 85.9 MiB** の MSIX を生成（`--no-sign`）。
-- **`.msix` 全体のバイト同一性は保証されない**（実測: 同じステージから再実行して `90,071,452` →
-  `90,071,456` bytes）。差分は zip のタイムスタンプと `AppxBlockMap.xml` の `<File>` 列挙順だけで、
-  **payload・manifest・アセットのハッシュは全一致**する。再現性の確認は
-  「ステージ内容（許可リスト＋manifest の版）と payload の md5 一致」で行い、ファイル全体のハッシュ比較はしない。
-- ステージ先が Windows から見えない場所（`/home/...` 等）だと `--pack` は
-  「stage ディレクトリが Windows から見える場所（/mnt/<drive>/...）にないため pack できません」で exit 1 する。
-- payload が無いリポジトリ（例: WSL 側にしか無いソースツリー）で実行すると、
-  欠落 1 件につき 2 行（対象パスと生成コマンド）＋ 締めの 1 行を出して exit 1 する
-  （実測: 2 件欠落で **5 行**・**旧ステージを消さずに**失敗する）。
-  → **pack はビルド成果物のある Windows 側コピー（例 `C:\Users\<user>\dev\deskspawn-staging`）で実行する**。
-- 昇格は不要（`--no-sign` の pack に UAC は出ない）。
+- **In this environment node exists only in WSL and winapp only in Windows**. Even so, the three lines above
+  can be run as-is from the repository in WSL: in a non-Windows environment the script **directly spawns** `winapp.exe`
+  (verified in practice that it resolves via the WSL interop PATH; PowerShell is not used),
+  passing a Windows-style path converted from `/mnt/c/...` to `C:\...` in argv.
+- pack produced an MSIX of **about 9 seconds / 85.9 MiB** from a 214.4 MiB stage (`--no-sign`).
+- **Byte-identity of the whole `.msix` is not guaranteed** (measured: re-running from the same stage gave `90,071,452` →
+  `90,071,456` bytes). The differences are only zip timestamps and the `<File>` enumeration order in `AppxBlockMap.xml`;
+  **the hashes of the payload, manifest, and assets all match**. Verify reproducibility by
+  "stage contents (allowlist + manifest version) and payload md5 match", not by comparing whole-file hashes.
+- If the stage destination is somewhere Windows cannot see (`/home/...` etc.), `--pack` exits 1 with
+  "cannot pack because the stage directory is not in a location visible from Windows (/mnt/<drive>/...)".
+- Running it in a repository with no payload (e.g. a source tree that exists only on the WSL side) prints two lines
+  per missing item (target path and generation command) plus one closing line, then exits 1
+  (measured: 2 missing items → **5 lines**, failing **without deleting the old stage**).
+  → **Run pack on the Windows copy that has the build artifacts (e.g. `C:\Users\<user>\dev\deskspawn-staging`)**.
+- No elevation needed (a `--no-sign` pack does not trigger UAC).
 
-## 6. 提出前のローカル実機検証（Windows）
+## 6. Local on-device verification before submission (Windows)
 
-1. 昇格 PowerShell で証明書を信頼させる（**Machine ストア**に入れる。CurrentUser では無視される）:
-   `Cert:\LocalMachine\TrustedPeople` と（自己署名のため）`Cert:\LocalMachine\Root` の両方へ `Import-Certificate`。
-   併せて開発者モード（`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock`）を有効化する。
-2. `Add-AppxPackage -Path <msix>` → `Get-AppxPackage -Name <Identity Name>` で `InstallLocation` を確認。
-3. CDP を有効にして起動し、**1 インスタンスだけ**であることを確認:
+1. Trust the certificate in an elevated PowerShell (**install it in the Machine store**; CurrentUser is ignored):
+   `Import-Certificate` into both `Cert:\LocalMachine\TrustedPeople` and (because it is self-signed) `Cert:\LocalMachine\Root`.
+   Also enable developer mode (`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock`).
+2. `Add-AppxPackage -Path <msix>` → check `InstallLocation` with `Get-AppxPackage -Name <Identity Name>`.
+3. Launch with CDP enabled and confirm there is **only one instance**:
    ```powershell
    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'
    Start-Process "<InstallLocation>\deskspawn-desktop.exe"
    ```
-4. ログに `Packaged (Store/MSIX) build detected: updater disabled` が出ること（Store モードの実行時証明）。
-   ログは `env_logger` で **stderr** に出るため、パッケージ版 exe を stderr リダイレクト付きで起動して捕まえる:
+4. Confirm the log contains `Packaged (Store/MSIX) build detected: updater disabled` (runtime proof of Store mode).
+   Logs go to **stderr** via `env_logger`, so launch the packaged exe with stderr redirected to capture them:
 
    ```powershell
    $pkg = Get-AppxPackage -Name shira022.DeskSpawn
@@ -151,81 +151,81 @@ apps/desktop/src-tauri/target/msix-stage/<Name>_<X.Y.Z.0>_x64.msix
      -RedirectStandardError 'C:\Users\<user>\dev\ds-run-err.log' -RedirectStandardOutput 'C:\Users\<user>\dev\ds-run-out.log'
    ```
 
-   `C:\Program Files\WindowsApps\...` の exe は**この方法で直接起動できる**（実測）。
-   併せて **`No updates available.` が 0 件**であることを確認すると「updater が登録すらされていない」ことまで言える
-   （非パッケージ版ではこの行が出て updater が走る）。
-   なお `Start-Process` を付けた親プロセスは、GUI 子プロセスがハンドルを保持する間パイプが閉じない点に注意
-   （バックグラウンドで走らせるか、出力をファイルに取る）。
-5. CDP で UI・プレビュー・チャットを確認し、サイドカーの `/health` を叩く
-   （WSL からは `127.0.0.1` に届かないため、Windows 側の `curl.exe` か `Invoke-RestMethod` を使う）。
-   WSL から `9222` を見るには既定ゲートウェイ経由（`$(ip route | awk '/^default/{print $3}')`）で到達でき、
-   Playwright の `chromium.connectOverCDP()` で DOM を読める（実測: タイトル `DeskSpawn`・本文・button 数など）。
-   **サイドカーの `/health` は 401 が正常**（認証トークン必須の設計。到達＝プロセス生存の証拠）。
-6. 旧パッケージの `Remove-AppxPackage` は**新パッケージの起動検証が済んでから**行う。
+   The exe under `C:\Program Files\WindowsApps\...` **can be launched directly this way** (measured).
+   Also confirming that **`No updates available.` occurs 0 times** lets you say that "the updater is not even registered"
+   (in the non-packaged build this line appears and the updater runs).
+   Note that with `Start-Process` the parent process's pipe does not close while the GUI child process holds the handle
+   (either run it in the background or capture the output to files).
+5. Check the UI, preview, and chat over CDP, and hit the sidecar's `/health`
+   (from WSL `127.0.0.1` is unreachable, so use `curl.exe` or `Invoke-RestMethod` on the Windows side).
+   To see `9222` from WSL you can reach it via the default gateway (`$(ip route | awk '/^default/{print $3}')`),
+   and read the DOM with Playwright's `chromium.connectOverCDP()` (measured: title `DeskSpawn`, body text, button count, etc.).
+   **A 401 is normal for the sidecar's `/health`** (by design it requires an auth token. Reaching it proves the process is alive).
+6. Only run `Remove-AppxPackage` on the old package **after** launch verification of the new package is complete.
 
-## 7. 提出（Partner Center）
+## 7. Submission (Partner Center)
 
-1. 既存の製品ページから**新しい提出**を作成。
-2. パッケージ: 手順 5 の MSIX をアップロード（x64 のみ）。
-3. リスティング: **What's New**（日英）を更新。スクリーンショット・予告編は既存を流用可。
-4. プライバシーポリシー URL・サポート URL は既存のまま（変更が無ければ触らない）。
-5. **「レビューへ送信」は人が実行** → 審査 → 公開。
+1. Create a **new submission** from the existing product page.
+2. Package: upload the MSIX from step 5 (x64 only).
+3. Listing: update **What's New** (Japanese and English). Existing screenshots and trailers may be reused.
+4. The privacy policy URL and support URL stay as they are (do not touch them if nothing changed).
+5. **"Submit for review" is performed by a human** → certification → publication.
 
-## 8. 公開の確認
+## 8. Confirming publication
 
-Store API で公開状態と更新時刻を確認できる（認証不要）:
+You can check publication status and update time via the Store API (no authentication required):
 
 ```
 https://storeedgefd.dsx.mp.microsoft.com/v9.0/products/<ProductId>?market=JP&locale=ja-jp&deviceFamily=Windows.Desktop
 ```
 
-`ReleaseDateUtc` / `LastUpdateDateUtc` / `Title` / `Trailers` / `Images`（スクリーンショット枚数）を見る。
+Look at `ReleaseDateUtc` / `LastUpdateDateUtc` / `Title` / `Trailers` / `Images` (number of screenshots).
 
 ---
 
-## 9. CLI（`msstore`）で提出する — 準備と現状
+## 9. Submitting with the CLI (`msstore`) — preparation and current status
 
-Partner Center の画面操作の代わりに、Microsoft 公式の **Microsoft Store Developer CLI（`msstore`）** で
-提出を作れる。`microsoft/msstore-cli`（MIT・Windows/Linux/macOS）で、公式 GitHub Action
-`microsoft/microsoft-store-apppublisher@v1.4` により CI からも実行できる。
+Instead of operating the Partner Center UI, you can create submissions with Microsoft's official
+**Microsoft Store Developer CLI (`msstore`)**. It is `microsoft/msstore-cli` (MIT, Windows/Linux/macOS), and can also
+run from CI via the official GitHub Action `microsoft/microsoft-store-apppublisher@v1.4`.
 
-> ⚠️ 旧 `microsoft/store-submission@v1` は**廃止・アーカイブ済み**。古い記事のレシピは使わない。
+> ⚠️ The old `microsoft/store-submission@v1` is **deprecated and archived**. Do not use recipes from old articles.
 
-### できること / 制約
+### What it can do / constraints
 
-| 項目 | 内容 |
+| Item | Content |
 |---|---|
-| 提出 | `msstore publish <path> -i <msix> -id <productId> [-nc]`（`-nc` = draft のまま commit しない） |
-| メタデータ | `submission get` → JSON 編集 → `submission updateMetadata`（MSIX では `update` と等価） |
-| 状態確認 | `submission status` / `submission poll` / `submission get` |
-| 限定公開 | `flights`（パッケージフライト） |
-| 初回公開 | **API 不可**（Partner Center で完了済み。0.5.0 で満たしている） |
-| 対象製品 | **無料製品のみ**（有料は将来対応）。DeskSpawn は無料で該当 |
-| 混在禁止 | API で作った提出を Partner Center で編集すると commit できなくなる（以後 CLI 一本にする） |
-| 署名 | 提出 MSIX は**無署名でよい**（Store が再署名）。`build-msix.mjs --pack --no-sign` と整合 |
+| Submission | `msstore publish <path> -i <msix> -id <productId> [-nc]` (`-nc` = stay a draft, do not commit) |
+| Metadata | `submission get` → edit JSON → `submission updateMetadata` (equivalent to `update` for MSIX) |
+| Status check | `submission status` / `submission poll` / `submission get` |
+| Limited distribution | `flights` (package flights) |
+| Initial publication | **not possible via API** (already completed in Partner Center. Satisfied with 0.5.0) |
+| Target products | **free products only** (paid is planned for the future). DeskSpawn is free and qualifies |
+| No mixing | If you edit an API-created submission in Partner Center it can no longer be committed (stick to the CLI from then on) |
+| Signing | The submitted MSIX **may be unsigned** (the Store re-signs it). Consistent with `build-msix.mjs --pack --no-sign` |
 
-### 初回だけ必要な準備（人手）
+### One-time preparation (manual)
 
-1. Partner Center に **Entra ID テナントを関連付け**（未関連なら作成。無料）
-2. Entra 管理センターで**アプリ登録** → 「証明書とシークレット」でクライアントシークレット発行
-3. Partner Center の User management > Microsoft Entra applications に 1 のアプリを追加し **Manager ロール**を付与
-4. 次の 4 値を GitHub の repository secrets に登録する（画面操作または `gh secret set`）:
+1. **Associate an Entra ID tenant** with Partner Center (create one if not associated. Free)
+2. In the Entra admin center, **register an app** → issue a client secret under "Certificates & secrets"
+3. In Partner Center's User management > Microsoft Entra applications, add the app from step 1 and grant the **Manager role**
+4. Register the following 4 values as GitHub repository secrets (via the UI or `gh secret set`):
    `MSSTORE_TENANT_ID` / `MSSTORE_SELLER_ID` / `MSSTORE_CLIENT_ID` / `MSSTORE_CLIENT_SECRET`
-   - クライアントシークレットは**有効期限がある**。期限日を控えてローテーションする（既定 90 日を推奨）
-5. 資格情報の確認は `.github/workflows/store-diagnostics.yml`（**read-only**）を手動実行:
-   `msstore apps list` と `submission get` の JSON が artifact に出れば疎通完了
+   - Client secrets **have an expiration date**. Note the expiry date and rotate them (90 days, the default, is recommended)
+5. Verify the credentials by manually running `.github/workflows/store-diagnostics.yml` (**read-only**):
+   if the JSON from `msstore apps list` and `submission get` shows up in the artifact, connectivity is confirmed
 
-### 現状（未検証を含む）
+### Current status (including unverified items)
 
-- ✅ アプリは既に公開済み（Store product ID `9NTL90C2LXM1`・Publisher `shira022`）なので API 提出の前提は満たしている
-- ⚠️ **未検証**: `winapp pack` が作る無署名 `.msix` を `msstore publish` がそのまま受理するか
-- ⚠️ **未検証**: WSL / Linux からの `publish`（CI か Windows ホストで実行する前提で設計する）
-- ⚠️ CLI はドキュメント上 "(preview)" 表記。破壊的変更の可能性を前提に、提出は draft 止め＋人が commit する運用にする
+- ✅ The app is already published (Store product ID `9NTL90C2LXM1`, Publisher `shira022`), so the prerequisites for API submission are met
+- ⚠️ **Unverified**: whether `msstore publish` accepts as-is the unsigned `.msix` that `winapp pack` produces
+- ⚠️ **Unverified**: `publish` from WSL / Linux (design on the assumption that it runs in CI or on the Windows host)
+- ⚠️ The CLI is documented as "(preview)". Assuming possible breaking changes, run submissions as draft-only with a human doing the commit
 
-## 注意（事故りやすい点）
+## Caveats (easiest places to have an accident)
 
-- **`*.pfx`（署名証明書）は絶対にコミットしない**。`*.msix` も生成物なのでコミットしない（`.gitignore` 済み）。
-- Identity 3値（`Name` / `Publisher` / `PublisherDisplayName`）は**公開識別子**（マニフェスト平文・`Get-AppxPackage` で誰でも読める）で、秘密ではない。ただし Partner Center のアカウント情報・認証情報は当然ながら共有しない。
-- ステージングディレクトリへ手作業でファイルを足さない（許可リスト運用が壊れる）。追加が必要なら `apps/desktop/store/msix/` に置く。
-- `--no-sign` で作った MSIX は**ローカルインストールできない**（署名が無いため）。ローカル検証は署名ありで行い、提出用はどちらでもよい。
-- バージョンを据え置いたまま同じ MSIX を出し直すと Store が拒否する。必ず上げる。
+- **Never commit `*.pfx` (the signing certificate)**. `*.msix` is also a generated artifact, so do not commit it (already in `.gitignore`).
+- The 3 Identity values (`Name` / `Publisher` / `PublisherDisplayName`) are **public identifiers** (anyone can read them from the plaintext manifest or via `Get-AppxPackage`), and are not secret. Partner Center account information and credentials are, of course, still not to be shared.
+- Do not manually add files to the staging directory (it breaks the allowlist operation). If additions are needed, put them in `apps/desktop/store/msix/`.
+- An MSIX built with `--no-sign` **cannot be installed locally** (because it has no signature). Do local verification with a signed build; the submission build may be either.
+- Re-submitting the same MSIX with the version left unchanged will be rejected by the Store. Always bump it.

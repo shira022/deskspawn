@@ -5,7 +5,7 @@
 > Playwright-over-CDP automation against the live WebView2.
 >
 > - Version under test: **v0.4.2** (desktop-first monorepo; single-version policy)
-> - Applies to: **desktop app (main product)** — the web demo is evaluation-only
+> - Applies to: **desktop app (main product)** — the browser app was retired (ADR-022)
 > - Companion doc: [spec.md](./spec.md) (architecture). This document is the
 >   user-visible behavior spec; it does not modify or replace `spec.md`.
 >
@@ -31,10 +31,10 @@ DeskSpawn is a desktop app that builds apps from natural language. The user:
 Main screen layout (verified):
 
 ```
-┌ Toolbar: [DeskSpawn] [app selector ▾] [新規アプリ] [model ▾] .........
+┌ Toolbar: [DeskSpawn] [app selector ▾] [New App] [model ▾] .............
 │ Chat panel (left)                    │ Preview panel (right, iframe)
 │   messages                          │   device presets / zoom / refresh
-│   input: "作りたいアプリを指示してください..." (Ctrl+Enter to send)  │
+│   input: "Describe the app you want to build..." (Ctrl+Enter to send) │
 ├ Status bar: Local :<port> · Desktop · Sidecar ✓ · tokens/cost ──────
 ```
 
@@ -44,14 +44,14 @@ Main screen layout (verified):
 
 | Item | Value (this session) |
 |---|---|
-| Host | Windows 11 (WSL2 dev, host-direct verification) |
+| Host | Windows 11 (WSL2 dev, host-direct verification); macOS source-build dev is covered separately by ADR-026 |
 | Build | `cargo-tauri build --no-bundle` (production mode, serves `tauri.localhost`; `beforeBuildCommand` builds the frontend) |
 | Frontend | `pnpm --filter desktop build` → bundled into the exe |
-| Sidecar | bun-compiled `deskspawn-sidecar-x86_64-pc-windows-msvc.exe` |
-| AI provider | configured provider/model (key stored in Windows Credential Manager) |
+| Sidecar | bun-compiled `deskspawn-sidecar-x86_64-pc-windows-msvc.exe` (macOS dev builds produce the `aarch64-apple-darwin` sidecar instead) |
+| AI provider | configured provider/model (key stored in the OS keychain) |
 | Sidecar port | `<port>` (dynamic; default ≈3009, falls back 3009→3010→… when taken) |
 | Preview | local Vite on `localhost:<port>` (dynamic; app switch moves it) |
-| CDP | `--remote-debugging-port=<port>` (dev/E2E only; WebView2 binds `::1`, portproxy v4tov6 for WSL access) |
+| CDP | `--remote-debugging-port=<port>` (dev/E2E only; WebView2 binds `::1`, portproxy v4tov6 for WSL access — Windows host only) |
 | App data root | `~/deskspawn/` (apps/ · config/ · templates/ · tools/) |
 
 ### Build & launch recipe (for reproducible tests)
@@ -90,17 +90,17 @@ Feature: Launch (desktop)
   Scenario: App starts into the main screen
     Given the desktop app is launched
     Then the window title contains "DeskSpawn"
-    And the toolbar shows: brand, app selector, "新規アプリ", model button
-    And the chat input (placeholder "作りたいアプリを指示してください...") is visible
+    And the toolbar shows: brand, app selector, "New App", model button
+    And the chat input (placeholder "Describe the app you want to build...") is visible
     And the status bar shows "Desktop" and "Sidecar ✓"
     And the UI language is the saved setting (config.json `settings.language`),
-      defaulting to 日本語 (ja)
+      defaulting to Japanese (ja)
 
   Scenario: First run shows the language select (desktop-only)
     Given no `settings` exists in config.json (never saved)
     And no legacy `deskspawn_settings` in WebView2 localStorage
     When the app finishes initializing
-    Then the LanguageSelectScreen is shown (日本語 / English)
+    Then the LanguageSelectScreen is shown (Japanese / English)
     When the user picks a language
     Then the language is persisted to config.json (`save_settings` IPC)
     And the main screen appears (the language select never shows again)
@@ -110,7 +110,7 @@ Verified on the real app: a normal launch renders the main screen directly —
 **no landing page** (web-only, `apps/web/src/main.tsx` boot sequence). The
 language-select screen appears **only when no settings exist** (first run);
 it was reproduced by clearing localStorage + `reset_app_data` (dev-only
-command, see below), then choosing 日本語. Clearing localStorage **alone no
+command, see below), then choosing Japanese. Clearing localStorage **alone no
 longer resets the language** — settings now live in config.json.
 
 #### F0.1 Initial state — no app selected ✅
@@ -119,12 +119,12 @@ longer resets the language** — settings now live in config.json.
 Feature: Empty selection
   Scenario: User opens the app with no app selected
     Given no app is selected (fresh UI state)
-    Then the toolbar app selector shows "アプリ未選択"
+    Then the toolbar app selector shows "No app selected"
     And the chat panel shows the guide
-      "ツールバーの「新規アプリ」からアプリを作成すると、チャットでアプリの構築を開始できます。"
+      "Creating an app from 'New App' in the toolbar lets you start building it in the chat."
     And the preview panel shows the placeholder
-      "アプリを選択または作成するとプレビューが表示されます"
-    And the status bar shows the active AI config (e.g. "<provider> <model> 使用中")
+      "The preview appears once you select or create an app"
+    And the status bar shows the active AI config (e.g. "Using <provider> <model>")
 ```
 
 Verified on the real app (after clearing the UI state; the app registry was
@@ -137,8 +137,8 @@ Feature: First run with an empty registry
   Scenario: The app has never created an app
     Given ~/deskspawn/apps/apps.json has no entries
     When the user opens the app selector
-    Then the popover shows "アプリ履歴はまだありません"
-    And a button "最初のアプリを作成" starts the create-app flow
+    Then the popover shows "No app history yet"
+    And a button "Create your first app" starts the create-app flow
 ```
 
 Specified from implementation (`AppSwitcher` no-history branch). Can be
@@ -166,16 +166,16 @@ Feature: Launch
   Scenario: App starts and shows the main UI
     Given the desktop app is launched
     Then the window title contains "DeskSpawn"
-    And the toolbar shows: brand, app selector, "新規アプリ", model button
-    And the chat input (placeholder "作りたいアプリを指示してください...") is visible
+    And the toolbar shows: brand, app selector, "New App", model button
+    And the chat input (placeholder "Describe the app you want to build...") is visible
     And the status bar shows "Desktop" and "Sidecar ✓"
     And the page runs with the desktop flag (window.__DESKSPAWN_DESKTOP__ === true)
 ```
 
 Test notes: toolbar buttons are `div.flex.h-10 button` — `nth(1)` = app
-selector, `nth(2)` = 新規アプリ, `nth(3)` = AI/model. The language select and
+selector, `nth(2)` = New App, `nth(3)` = AI/model. The language select and
 landing page are **web-demo-only** and never appear on desktop (F0). The
-legacy E2E guard that clicks 日本語 / 今すぐ始める when visible is harmless on
+legacy E2E guard that clicks Japanese / "Start now" when visible is harmless on
 desktop (the elements never render).
 
 ### 3.1 Human operations — the app "container"
@@ -211,13 +211,13 @@ Test notes:
 Feature: Create app
   Scenario: User creates a new app from the toolbar
     Given the main screen is shown
-    When the user clicks 新規アプリ
-    Then a dialog appears: heading "新しいアプリを作成", field "アプリ名"
-    When the user enters a name and clicks 作成
+    When the user clicks New App
+    Then a dialog appears: heading "Create a new app", field "App name"
+    When the user enters a name and clicks Create
     Then the toolbar app selector shows the new name
     And real files are created under ~/deskspawn/apps/<app-id>/ (src/, package.json, …)
     And (desktop) the full-stack template is used (Hono + bun:sqlite, ADR-010)
-    When the user clicks キャンセル instead
+    When the user clicks Cancel instead
     Then the dialog closes without creating anything
 ```
 
@@ -234,21 +234,21 @@ repeated runs never collide; clean up by deleting the app afterwards.
 Feature: Delete app
   Scenario: User deletes a non-active app
     Given the app selector is open
-    When the user clicks the trash button (title="削除") on an app row
-    Then a confirm dialog appears: "アプリを削除" / "「<name>」を完全に削除しますか？…"
-    When the user confirms (削除する)
+    When the user clicks the trash button (title="Delete") on an app row
+    Then a confirm dialog appears: "Delete app" / "Permanently delete '<name>'?…"
+    When the user confirms (Delete)
     Then the app is removed from the list and its files are deleted
   Scenario: Guard — the active app cannot be deleted
     Given the app is currently selected
     When the user clicks its trash button
-    Then the button is disabled (title "現在開いているアプリは削除できません…")
+    Then the button is disabled (title "The app currently open cannot be deleted…")
 ```
 
 Verified: switch to another app → delete the test app via the confirm dialog
 → gone from the list and from the registry (`~/deskspawn/apps/apps.json`).
 
-Test notes: delete button = row's `button[title="削除"]`; the active row's
-button is `disabled`. Confirm dialog: text "アプリを削除" + button "削除する".
+Test notes: delete button = row's `button[title="Delete"]`; the active row's
+button is `disabled`. Confirm dialog: text "Delete app" + button "Delete".
 
 #### F10. Export / Import 📝 (spec from implementation)
 
@@ -256,12 +256,12 @@ button is `disabled`. Confirm dialog: text "アプリを削除" + button "削除
 Feature: Backup
   Scenario: User exports an app as a zip
     Given an app exists
-    When the user clicks the download button (title="エクスポート") on a row
+    When the user clicks the download button (title="Export") on a row
     Then (desktop) Rust builds a zip in memory and shows a save dialog
     And the zip contains the source files plus deskspawn.json metadata
     And excluded paths (node_modules, .deskspawn, …) are not included
   Scenario: User imports an app from a zip
-    When the user clicks インポート and selects a .zip
+    When the user clicks Import and selects a .zip
     Then (desktop) Rust extracts it with zip-slip protection
       and registers the app in the registry
 ```
@@ -282,31 +282,31 @@ Feature: AI settings
   Scenario: User opens settings and sees their saved configuration
     Given the toolbar model button (nth(3)) is clicked
     Then a model popover opens (provider/model quick-switch + API-key entry)
-    When the user clicks "APIキー設定" (or "設定する" when unconfigured)
-    Then a full dialog opens with heading "APIキー設定"
+    When the user clicks "API key settings" (or "Configure" when unconfigured)
+    Then a full dialog opens with heading "API key settings"
     And the provider select shows the saved provider (e.g. openai)
     And the model field shows the saved model
     And (desktop) the description mentions the sidecar proxy
     And the API key is shown as stored in the OS keychain (not as plaintext, no "file" label)
     And if a legacy plaintext key could not be migrated, a warning banner with a retry action is shown
-    When the user clicks キャンセル
+    When the user clicks Cancel
     Then the dialog closes without changing anything
 ```
 
 Verified: saved provider/model shown as configured, desktop proxy wording
-present, キャンセル closes the dialog without changes.
+present, Cancel closes the dialog without changes.
 
 Test notes:
-- **The AI-config dialog has NO "閉じる" button** — only キャンセル and 保存.
-  E2E must close it via キャンセル (or Escape if Radix handles it); searching
-  for a "閉じる" button silently does nothing.
-- The model popover (not the dialog) is closed with a "閉じる" button — don't
+- **The AI-config dialog has NO "Close" button** — only Cancel and Save.
+  E2E must close it via Cancel (or Escape if Radix handles it); searching
+  for a "Close" button silently does nothing.
+- The model popover (not the dialog) is closed with a "Close" button — don't
   confuse the two.
-- `providerKeyConfigured` shows a "saved in keychain" badge and a "変更" button
-  instead of a password input; click 変更 to reveal the input when testing the
+- `providerKeyConfigured` shows a "saved in keychain" badge and a "Change" button
+  instead of a password input; click Change to reveal the input when testing the
   key field.
 - On the web build, saving a new key requires ticking the plaintext-consent
-  checkbox (the save button is disabled until then); the "このタブのみ（保存しない）"
+  checkbox (the save button is disabled until then); the "This tab only (do not save)"
   mode skips persistence and keeps the key in memory for the tab.
 - The desktop app never writes a plaintext fallback: if the OS keychain is
   unavailable, saving fails and the error is surfaced in the dialog.
@@ -329,7 +329,7 @@ Feature: Chat
     Given no app is selected
     When the user tries to send a message
     Then an error is shown:
-      "⚠️ アプリが選択されていません。ツールバーの「新規アプリ」からアプリを作成するか、アプリ履歴から選択してください。"
+      "⚠️ No app is selected. Create an app from 'New App' in the toolbar, or pick one from the app history."
     And nothing is sent to the AI
   Scenario: Multi-agent pipeline runs tools
     When the prompt requires a tool (e.g. read_file on package.json)
@@ -339,16 +339,16 @@ Feature: Chat
 
 Verified: real responses from the configured provider within seconds; tool
 execution (`read_file`) with a visible step log; stream completes (status
-"完了").
+"done").
 
 Test notes:
 - Messages are `[id^="chat-msg-"]`; wait for `before + 2` (user + assistant).
 - Real-API timeout: 120–240 s (provider latency); dummy mode (existing
   `e2e/desktop.spec.ts`, `DESKSPAWN_E2E_REAL=0`) skips the response assertion.
 - The chat input is a textarea; set it with the native value setter pattern
-  and press Ctrl+Enter (send button has `title="送信 (Ctrl+Enter)"`).
+  and press Ctrl+Enter (send button has `title="Send (Ctrl+Enter)"`).
 - Chat requires an app to be selected — guard message
-  「⚠️ アプリが選択されていません。ツールバーの「新規アプリ」からアプリを作成するか、アプリ履歴から選択してください。」
+  "⚠️ No app is selected. Create an app from 'New App' in the toolbar, or pick one from the app history."
 
 #### F6. Preview ✅
 
@@ -386,7 +386,7 @@ Feature: Checkpoints
     Then a snapshot of the app source is saved as real files
       at ~/deskspawn/apps/<app-id>/.deskspawn/checkpoints/<uuid>/
     And (UI) an assistant message bound to a checkpoint shows a restore
-      affordance ("このチェックポイントに戻る" tooltip) to roll back
+      affordance ("Restore this checkpoint" tooltip) to roll back
 ```
 
 Verified (real app): a tool-execution run created
@@ -396,7 +396,7 @@ Verified (real app): a tool-execution run created
 Test notes: the restore label is rendered only when an assistant message is
 bound to a checkpoint id (UI logic in `ChatPanel`/`ChatMessage`); the on-screen
 label is `checkpointLabel` (e.g. CP index) with the tooltip
-"このチェックポイントに戻る". Snapshot excludes ignored dirs (node_modules etc.).
+"Restore this checkpoint". Snapshot excludes ignored dirs (node_modules etc.).
 
 ### 3.3 Persistence
 
@@ -427,7 +427,7 @@ Storage map (desktop):
 | Checkpoints | `~/deskspawn/apps/<app-id>/.deskspawn/checkpoints/<uuid>/` | real files |
 | AI config | `~/deskspawn/config/config.json` | JSON (`providers`, `lastProvider`, `currentApp`) |
 | Language / UI settings | `~/deskspawn/config/config.json` `settings` (desktop, Rust IPC `save_settings`/`load_settings`) / Web: localStorage (`SETTINGS_KEY`) | config.json on desktop; localStorage on web |
-| API keys | Windows Credential Manager | OS keychain (Rust IPC) |
+| API keys | OS keychain (Windows Credential Manager / macOS Keychain) | OS keychain (Rust IPC) |
 
 ### Development-only reset (E2E / spec verification)
 
@@ -502,7 +502,7 @@ use the helper script (same responsibility & leak rules as above):
 node scripts/verify-generate-app.mjs
 
 # Custom prompt (developer's choice)
-node scripts/verify-generate-app.mjs "予定管理アプリを作成"
+node scripts/verify-generate-app.mjs "Create a schedule management app"
 ```
 
 Output is JSON: `{ ok, appId, appName, prompt, aiResponded, codeGenerated,
@@ -526,19 +526,19 @@ Prerequisites:
 
 | Purpose | Selector |
 |---|---|
-| Toolbar buttons | `div.flex.h-10 button` (`nth(1)` app · `nth(2)` 新規アプリ · `nth(3)` model) |
+| Toolbar buttons | `div.flex.h-10 button` (`nth(1)` app · `nth(2)` New App · `nth(3)` model) |
 | App popover | `div.absolute.left-0.top-full [role="button"]`; name = row `.font-medium` |
-| New-app dialog | heading `新しいアプリを作成`; input placeholder `例: タスク管理アプリ`; buttons `作成` / `キャンセル` |
-| Chat input | placeholder `作りたいアプリを指示してください...`; send `Ctrl+Enter` |
+| New-app dialog | heading `Create a new app`; input placeholder `e.g. Task management app`; buttons `Create` / `Cancel` |
+| Chat input | placeholder `Describe the app you want to build...`; send `Ctrl+Enter` |
 | Messages | `[id^="chat-msg-"]` |
-| AI config dialog | heading `APIキー設定` (h2); provider = first `select`; close via `キャンセル` |
-| Delete | row `button[title="削除"]` → dialog `アプリを削除` → button `削除する` |
+| AI config dialog | heading `API key settings` (h2); provider = first `select`; close via `Cancel` |
+| Delete | row `button[title="Delete"]` → dialog `Delete app` → button `Delete` |
 | Preview iframe | `page.frames()` where url matches `localhost:5\d+` |
 | Status bar | body text contains `Sidecar ✓` / `Desktop` / `Local :<port>` |
 
 ### Hard-won pitfalls (encode these in generated tests)
 
-1. **No "閉じる" in the AI-config dialog** — use キャンセル. A leftover open
+1. **No "Close" in the AI-config dialog** — use Cancel. A leftover open
    dialog blocks every later click (z-50 backdrop intercepts pointer events).
 2. **`hasText` substring collisions on app rows** — a date like `<M/D HH:MM>`
    can match digits in a name. Match `.font-medium` exactly, click by index.
@@ -550,9 +550,9 @@ Prerequisites:
 6. **`option` elements are hidden when the select is closed** — assert by
    `toHaveValue`/count, not visibility.
 7. **Model popover vs config dialog** are different layers — open the popover
-   with toolbar `nth(3)`, then "APIキー設定"/"設定する" for the dialog.
+   with toolbar `nth(3)`, then "API key settings"/"Configure" for the dialog.
 8. **Never overwrite the user's real keychain settings** — verify, then
-   cancel; do not press 保存 with a test key.
+   cancel; do not press Save with a test key.
 
 > **Cost note (CI policy):** F4/F5/F7 involve a real provider API (personal
 > key, token cost). Run those against the real API **only on a local machine**.
@@ -565,11 +565,11 @@ Prerequisites:
 |---|---|
 | `GET /health` (no token) | 401 `Unauthorized` (auth enforced) |
 | `GET /v1/models` (no token) | 401 |
-| `GET /v1/models` (token + `/api/config` 設定済み) | 200, upstream のモデル一覧（OpenAI 互換プロキシ） |
+| `GET /v1/models` (token + `/api/config` configured) | 200, list of upstream models (OpenAI-compatible proxy) |
 | Preview `http://localhost:<port>/` | 200 HTML |
 
-> ⚠️ 2026-08 監査で `GET /api/models`・`POST /chat`（SSE）は削除された（フロントの
-> 共有エンジンが実動パス・sidecar は `/v1` プロキシとプレビュー/ストレージ専用に縮小）。
+> ⚠️ The 2026-08 audit removed `GET /api/models` and `POST /chat` (SSE) (the frontend's
+> shared engine is the live code path; the sidecar was reduced to the `/v1` proxy plus preview/storage only).
 
 CORS/SSRF posture (security review baseline): custom endpoints are proxied via
 the sidecar (`/v1` proxy, `x-upstream`), token required, no `Access-Control-
@@ -590,47 +590,47 @@ Out of scope / not exercised: F10 export/import (native dialogs), installer
 
 ---
 
-## 🇯🇵 日本語
+## 🇯🇵 Japanese
 
-### このドキュメントの位置づけ
+### Purpose of this document
 
-- **ユーザー目線の機能仕様書**であり、**テストコード（E2E/UIテスト）を生成するための参照仕様**。
-- 既存の `docs/spec.md`（アーキテクチャ仕様）は変更していません。本ドキュメントは別ファイルとして新規作成されたものです。
-- 検証は Windows 実機の**本番ビルド**（Tauri プロダクションモード・`tauri.localhost` 配信）に対して、Playwright（CDP 接続）で実際の UI 操作を行い、結果を記録しています。
+- It is a **user-perspective functional spec** and a **reference spec for generating test code (E2E/UI tests)**.
+- The existing `docs/spec.md` (architecture spec) is unchanged; this document was created as a separate file.
+- Verification targets a **production build** on real Windows hardware (Tauri production mode, served from `tauri.localhost`); the actual UI was driven with Playwright (over CDP) and the results recorded.
 
-### 検証済みユーザーフロー
+### Verified user flows
 
-| フロー | 内容 | 結果 |
+| Flow | Content | Result |
 |---|---|---|
-| F0 起動 | メイン画面直行。**初回起動（言語未設定）時のみ言語選択画面を表示**（config.json に保存・設定済みなら出ない）・ランディングは Web 版のみ | ✅ |
-| F0.1 初期状態 | アプリ未選択時のガイド文言・プレビュープレースホルダ・アプリ履歴は実ファイルから残存 | ✅ |
-| F0.2 アプリゼロ | 「アプリ履歴はまだありません」+「最初のアプリを作成」（実機再現不可のためコードベース） | 📝 |
-| F0.3 復元 | 前回アプリの自動復元（config.json の currentApp） | ✅ |
-| F1 起動画面 | タイトル・ツールバー・入力欄・ステータスバー（Sidecar ✓・Desktop）・デスクトップフラグ | ✅ |
-| F2 アプリ切替 | 既存アプリ間の往復、履歴も追従 | ✅ |
-| F3 アプリ作成 | ダイアログ→名前→作成→ツールバー反映→実ファイル生成（フルスタックテンプレート） | ✅ |
-| F4 AI設定 | 保存済みプロバイダー/モデル表示・プロキシ文言・キャンセルで変更なしクローズ | ✅ |
-| F5 チャット | 実API応答（保存済みプロバイダー・数秒）・ツール実行（read_file・ステップログ） | ✅ |
-| F6 プレビュー | ローカルVite iframe・生成アプリUI描画 | ✅ |
-| F7 チェックポイント | ツール実行時に実ファイルスナップショット自動保存（checkpoints/<uuid>/） | ✅ |
-| F8 アプリ削除 | 確認ダイアログ経由の削除・選択中アプリの削除ガード | ✅ |
-| F9 永続化 | 再起動後もアプリ一覧・チャット・AI設定・プレビューが復元 | ✅ |
-| 認証 | /health・/v1/* はトークンなしで 401（サイドカー認証が機能） | ✅ |
+| F0 Launch | Straight to the main screen. **The language-select screen is shown only on first launch (language unset)** (saved/configured in config.json means it does not appear); the landing page is web-version only | ✅ |
+| F0.1 Initial state | Guide text for the no-app-selected case, preview placeholder, and app history persisting from real files | ✅ |
+| F0.2 Zero apps | "No app history yet" + "Create your first app" (specified from the codebase, not reproducible on the real app) | 📝 |
+| F0.3 Restore | Auto-restore of the previous app (config.json `currentApp`) | ✅ |
+| F1 Launch screen | Title, toolbar, input field, status bar (Sidecar ✓ / Desktop), desktop flag | ✅ |
+| F2 App switching | Round trip between existing apps; history follows too | ✅ |
+| F3 App creation | Dialog → name → create → reflected in toolbar → real files generated (full-stack template) | ✅ |
+| F4 AI settings | Saved provider/model shown, proxy wording, closes with no changes via Cancel | ✅ |
+| F5 Chat | Real API response (saved provider, a few seconds), tool execution (read_file, step log) | ✅ |
+| F6 Preview | Local Vite iframe, generated app UI rendered | ✅ |
+| F7 Checkpoints | Real-file snapshot auto-saved on tool execution (checkpoints/<uuid>/) | ✅ |
+| F8 App deletion | Deletion via the confirm dialog, guard against deleting the selected app | ✅ |
+| F9 Persistence | App list, chat, AI settings and preview restored after restart | ✅ |
+| Auth | /health and /v1/* return 401 without a token (sidecar auth working) | ✅ |
 
-※ 具体的な検証記録（日付・コミット・環境・シナリオ別結果）は本仕様書に
-含めず、リポジトリ外のローカル検証ログに分離している。実APIを使う検証
-（F4/F5/F7）はローカル実機限定で、CI ではダミーモード
-（`DESKSPAWN_E2E_REAL=0`）のみ実行する。
+Note: the concrete verification record (date, commit, environment, per-scenario
+results) is not included in this spec; it is split out into a local verification log
+outside the repository. Verification that uses the real API (F4/F5/F7) is limited
+to the local real machine, and CI runs only the dummy mode (`DESKSPAWN_E2E_REAL=0`).
 
-### テストコード生成時の重要ポイント
+### Key points when generating test code
 
-1. AI設定ダイアログに「閉じる」ボタンは無い → 閉じるのは「キャンセル」（E2E で「閉じる」を探すと無反応でダイアログが残り、以降のクリックが全部バックドロップにブロックされる）
-2. アプリ一覧の行マッチングは `hasText` を使うと日付（例: `<M/D HH:MM>`）の数字とアプリ名が衝突し得る → `.font-medium` の完全一致 + index クリック
-3. 選択中のアプリは削除不可（ガード）→ 削除テストは先に別アプリへ切替
-4. 新規作成直後のプレビューは起動に時間がかかる（bun install）→ プレビュー検証は既存アプリで、または 60 秒ポーリング
-5. 実機の状態は実行間で永続する → アプリ名・検証トークンは毎回ユニークにし、作成したアプリは削除して後片付け
-6. APIキーはキーチェーンに保存済み → 検証は「確認してキャンセル」のみ（保存ボタンで実キーを上書きしない）
-7. デスクトップ版の起動は**初回（言語未設定）のみ言語選択画面あり**（config.json に `settings` が無い場合）。設定済みなら即メイン画面（言語は `settings.language`・ja デフォルト）。ランディングは Web 版のみ
-8. アプリ履歴は localStorage に無い（`apps/apps.json` 実ファイル）・UI設定（言語/テーマ等）は config.json → localStorage クリアでは消えない（実機確認済み）。「アプリゼロ」「言語未設定」の初期画面は、開発環境専用コマンド `reset_app_data`（デバッグビルド + `DESKSPAWN_TEST_RESET=1`・E2E の beforeAll で実行）で再現可能。⚠️ 実データを消すため開発環境限定
-9. **実API E2E（`DESKSPAWN_E2E_REAL=1`）は開発者自己責任**（コスト・漏洩含む）。OS キーチェーン保存が前提・キーの保存/削除は開発者に委ねられる。キーは `.env`（gitignore 済み）で管理し、シェル履歴に直接打たない。実APIモードでは playwright の trace は自動オフ（`playwright.config.ts`）・実行後は `pnpm test:e2e:real` が test-results を掃除。CI では実API 不可（ダミーのみ）。詳細は英語本編「Real-API E2E」参照
-10. **実アプリ生成のフル検証**（コード生成 → チェックポイント → プレビュー描画）は `node scripts/verify-generate-app.mjs`（引数でプロンプト可変・既定はスクリプト内の固定プロンプト）。⚠️ アプリを**1インスタンス**で起動すること（多重起動はサイドカー競合で `Project has no package.json` の誤エラー）。生成中にプレビュー boot が失敗しても**生成完了後に自動再試行**する（PreviewPanel 修正済み）。実機確認済み ✅: 生成したアプリがプレビューに描画され、UI操作（タスク追加等）まで動作
+1. There is no "Close" button in the AI settings dialog → close with "Cancel" (an E2E that looks for "Close" gets no response, the dialog stays, and every later click is blocked by the backdrop)
+2. Matching app-list rows with `hasText` lets the digits of the date (e.g. `<M/D HH:MM>`) collide with the app name → exact match on `.font-medium` + click by index
+3. The selected app cannot be deleted (guard) → a delete test must switch to another app first
+4. The preview right after creation takes time to boot (bun install) → verify the preview on an existing app, or poll for 60 seconds
+5. Real-machine state persists between runs → make the app name and the verification token unique every time, and delete the created app to clean up
+6. The API key is already saved in the keychain → verification is "confirm and cancel" only (do not overwrite the real key with the save button)
+7. The desktop launch shows the language-select screen **only on first run (language unset)** (when config.json has no `settings`). Once configured it goes straight to the main screen (language from `settings.language`, ja default). The landing page is web-version only
+8. App history is not in localStorage (the real file `apps/apps.json`); UI settings (language/theme etc.) are in config.json → clearing localStorage does not erase them (verified on the real machine). The initial screens for "zero apps" and "language unset" can be reproduced with the development-environment-only command `reset_app_data` (debug build + `DESKSPAWN_TEST_RESET=1`, run in the E2E beforeAll). ⚠️ It deletes real data, so development environment only
+9. **Real-API E2E (`DESKSPAWN_E2E_REAL=1`) is the developer's own responsibility** (including cost and leakage). OS keychain storage is assumed; saving/deleting the key is left to the developer. Manage the key in `.env` (gitignored) and never type it straight into shell history. In real-API mode Playwright's trace is automatically off (`playwright.config.ts`), and after the run `pnpm test:e2e:real` cleans test-results. Real API is not allowed in CI (dummy only). For details see "Real-API E2E" in the English main body
+10. **Full verification of real app generation** (code generation → checkpoints → preview render) uses `node scripts/verify-generate-app.mjs` (the prompt is variable via an argument; the default is the fixed prompt inside the script). ⚠️ Launch the app as **1 instance** (multiple instances race the sidecar and cause a spurious `Project has no package.json` error). If the preview boot fails during generation it **retries automatically after generation finishes** (PreviewPanel already fixed). Verified on the real machine ✅: the generated app was rendered in the preview and even UI operations (adding a task etc.) worked

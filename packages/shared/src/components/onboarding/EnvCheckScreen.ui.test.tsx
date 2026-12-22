@@ -88,7 +88,9 @@ function makeProvider(
     check: vi.fn().mockResolvedValue([bunOk, webviewOk]),
     install: vi.fn().mockResolvedValue([bunOk, webviewOk]),
     subscribeProgress: vi.fn().mockResolvedValue(vi.fn()),
-    isWingetAvailable: vi.fn().mockResolvedValue(true),
+    getSetupSupport: vi
+      .fn()
+      .mockResolvedValue({ available: true, applicable: true }),
     ...overrides,
   };
 }
@@ -185,6 +187,85 @@ describe("EnvCheckScreen", () => {
       vi.advanceTimersByTime(5000);
     });
     expect(onReady).not.toHaveBeenCalled();
+  });
+
+  it("Windows 以外では自動セットアップを出さず、不足時に手動案内を表示する", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunMissing]),
+      install: vi.fn(),
+      getSetupSupport: vi
+        .fn()
+        .mockResolvedValue({ available: false, applicable: false }),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(screen.queryByTestId("env-item-webview2")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("env-auto-setup-bun")).not.toBeInTheDocument();
+    expect(screen.getByText(enT("env.manualSetupOnly"))).toBeInTheDocument();
+    expect(screen.getByTestId("env-start-button")).toBeDisabled();
+  });
+
+  it("Windows 以外で必要なツールが揃っていれば Start ボタンが有効", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunOk]),
+      getSetupSupport: vi
+        .fn()
+        .mockResolvedValue({ available: false, applicable: false }),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(screen.getByTestId("env-start-button")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("env-start-button"));
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows で winget が無いとき wingetNotFound を表示し自動セットアップを無効化", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunMissing]),
+      getSetupSupport: vi
+        .fn()
+        .mockResolvedValue({ available: false, applicable: true }),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(screen.getByText(enT("env.wingetNotFound"))).toBeInTheDocument();
+    expect(screen.getByTestId("env-auto-setup-bun")).toBeDisabled();
+    expect(
+      screen.queryByText(enT("env.manualSetupOnly")),
+    ).not.toBeInTheDocument();
+  });
+
+  it("setup 情報の取得に失敗しても Windows 専用の手動セットアップ案内を出さない", async () => {
+    vi.useFakeTimers();
+    const provider = makeProvider({
+      check: vi.fn().mockResolvedValue([bunMissing]),
+      getSetupSupport: vi.fn().mockRejectedValue(new Error("ipc failed")),
+    });
+    registerRuntimeEnvProvider(provider);
+    const onReady = vi.fn();
+
+    render(<EnvCheckScreen onReady={onReady} />);
+    await flush();
+
+    expect(
+      screen.queryByText(enT("env.manualSetupOnly")),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("env-auto-setup-bun")).not.toBeInTheDocument();
   });
 
   it("provider 未登録（Web相当）なら即座に onReady を呼ぶ", async () => {

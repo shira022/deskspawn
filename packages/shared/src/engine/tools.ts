@@ -131,10 +131,55 @@ export const takeScreenshotTool = tool({
   }),
 });
 
+const FlowStepSchema = z.object({
+  action: z.enum(['click', 'type']),
+  target: z.string().describe('CSS selector, or "text=<visible text>" for a button/link by label'),
+  value: z.string().optional().describe('Text to type; action="type" only'),
+});
+
+const FlowAssertionBase = {
+  label: z.string().describe('Short human-readable name, used in reports'),
+  selector: z.string().optional().describe('CSS selector the assertion reads'),
+};
+
+const FlowScalarExpectedSchema = z
+  .union([z.string(), z.number()])
+  .optional();
+
+const FlowAssertionSchema = z.discriminatedUnion('kind', [
+  z.object({ ...FlowAssertionBase, kind: z.literal('count'), expected: FlowScalarExpectedSchema }),
+  z.object({ ...FlowAssertionBase, kind: z.literal('text-contains'), expected: FlowScalarExpectedSchema }),
+  z.object({ ...FlowAssertionBase, kind: z.literal('sum'), expected: FlowScalarExpectedSchema }),
+  z.object({
+    ...FlowAssertionBase,
+    kind: z.literal('not-blank'),
+    expected: z
+      .boolean()
+      .optional()
+      .describe('false requires the field/text to be empty; omitted requires non-empty'),
+  }),
+]);
+
+export const FlowTestInputSchema = z.object({
+  steps: z.array(FlowStepSchema).min(1).max(10),
+  assertions: z.array(FlowAssertionSchema).min(1).max(10),
+});
+
+export type FlowStep = z.infer<typeof FlowStepSchema>;
+export type FlowAssertion = z.infer<typeof FlowAssertionSchema>;
+export type FlowTestInput = z.infer<typeof FlowTestInputSchema>;
+
+export const runFlowTestTool = tool({
+  description:
+    'Exercise the running app by clicking/typing and asserting visible results (counts, text, totals). One call returns every assertion result. Use it to verify that an action actually changed what the user sees.',
+  inputSchema: FlowTestInputSchema,
+});
+
 export const tools = {
   read_file: readFileTool,
   list_files: listFilesTool,
   apply_artifact: applyArtifactTool,
   get_errors: getErrorsTool,
   take_screenshot: takeScreenshotTool,
+  run_flow_test: runFlowTestTool,
 } as const;

@@ -57,9 +57,5 @@ Everything lives under `~/deskspawn/` on your machine:
 - App source is **real files** — open them in any editor, or back up by
   copying the folder.
 - API keys are stored in the **OS keychain**, never in the app files.
-
-### Web version (evaluation only)
-
-In the browser demo, app data and API keys are stored in the browser's
-**IndexedDB/OPFS**. This is convenient for a quick try, but less secure than
-the desktop app — use the desktop app for real work.
+- The browser app was retired (ADR-022): `apps/web` is a static marketing site
+  and stores no app data or API keys.

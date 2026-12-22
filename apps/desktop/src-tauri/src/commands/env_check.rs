@@ -4,12 +4,15 @@ use std::process::Command;
 /// Check whether winget (Windows Package Manager) is available on this system.
 #[tauri::command]
 pub fn check_winget() -> Result<WingetStatus, String> {
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "windows") {
         return Ok(WingetStatus {
             available: false,
             version: None,
-            message: "winget is not available on macOS. Please install dependencies manually."
-                .to_string(),
+            message: format!(
+                "winget is not available on {}. Automatic setup is supported on Windows only.",
+                std::env::consts::OS
+            ),
+            applicable: false,
         });
     }
 
@@ -33,6 +36,7 @@ pub fn check_winget() -> Result<WingetStatus, String> {
                     available: true,
                     version: Some(version),
                     message: format!("winget found at: {}", winget_path),
+                    applicable: true,
                 });
             }
         }
@@ -45,6 +49,7 @@ pub fn check_winget() -> Result<WingetStatus, String> {
                 available: true,
                 version: Some(version),
                 message: "winget is available".to_string(),
+                applicable: true,
             });
         }
     }
@@ -53,6 +58,7 @@ pub fn check_winget() -> Result<WingetStatus, String> {
         available: false,
         version: None,
         message: "winget is not available. Install 'App Installer' from the Microsoft Store to enable automatic setup.".to_string(),
+        applicable: true,
     })
 }
 
@@ -149,5 +155,21 @@ mod tests {
         assert!(!is_safe_open_url("ms-settings:display"));
         assert!(!is_safe_open_url("javascript:alert(1)"));
         assert!(!is_safe_open_url(""));
+    }
+}
+
+#[cfg(test)]
+mod winget_tests {
+    // Scoped import: on Windows the only test in this module is compiled out,
+    // so a glob import would be unused and fail `clippy -D warnings`.
+    #[cfg(not(target_os = "windows"))]
+    use super::check_winget;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn check_winget_reports_not_applicable_on_non_windows() {
+        let status = check_winget().expect("check_winget should succeed off Windows");
+        assert!(!status.available);
+        assert!(!status.applicable);
     }
 }

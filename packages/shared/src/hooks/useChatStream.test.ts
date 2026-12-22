@@ -47,7 +47,7 @@ describe("summarizePipelineResult (simple mode)", () => {
   it("C: 検証失敗も stepLogs エラーも無ければ正常表示", () => {
     const text = summarizePipelineResult(
       makeOutputs({ verifier: "All good", visual_qa: "✅ PASS" }),
-      { simpleMode: true, language: "ja", stepErrorCount: 0 },
+      { simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current" },
     );
     expect(text).toContain("正常に生成されました");
     expect(text).not.toContain("エラーが検出されました");
@@ -56,7 +56,7 @@ describe("summarizePipelineResult (simple mode)", () => {
   it("D: 'no errors found' のような否定文はエラー扱いしない", () => {
     const text = summarizePipelineResult(
       makeOutputs({ verifier: "No errors found", visual_qa: "No errors found" }),
-      { simpleMode: true, language: "ja", stepErrorCount: 0 },
+      { simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current" },
     );
     expect(text).toContain("正常に生成されました");
     expect(text).not.toContain("エラーが検出されました");
@@ -66,7 +66,7 @@ describe("summarizePipelineResult (simple mode)", () => {
   it("D: 「エラーはありません」もエラー扱いしない", () => {
     const text = summarizePipelineResult(
       makeOutputs({ verifier: "検証完了: エラーはありません", visual_qa: "問題なし" }),
-      { simpleMode: true, language: "ja", stepErrorCount: 0 },
+      { simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current" },
     );
     expect(text).toContain("正常に生成されました");
     expect(text).not.toContain("エラーが検出されました");
@@ -94,7 +94,7 @@ describe("summarizePipelineResult (simple mode)", () => {
     expect(b).toContain("2 tool error");
     expect(b).not.toContain("Errors were detected");
 
-    const c = summarizePipelineResult(makeOutputs(), { simpleMode: true, language: "en", stepErrorCount: 0 });
+    const c = summarizePipelineResult(makeOutputs(), { simpleMode: true, language: "en", stepErrorCount: 0, flowVerdict: "current" });
     expect(c).toContain("Generated successfully");
   });
 
@@ -118,6 +118,7 @@ describe("summarizePipelineResult (simple mode)", () => {
       simpleMode: true,
       language: "ja",
       stepErrorCount: 0,
+      flowVerdict: "current",
       phaseFailed: false,
     });
     expect(normal).toContain("正常に生成されました");
@@ -140,7 +141,7 @@ describe("summarizePipelineResult (simple mode)", () => {
     for (const text of suppressed) {
       it(`抑制する: ${text}`, () => {
         const out = summarizePipelineResult(makeOutputs({ verifier: text }), {
-          simpleMode: true, language: "ja", stepErrorCount: 0,
+          simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current",
         });
         expect(out).toContain("正常に生成されました");
         expect(out).not.toContain("一部の問題が検出されました");
@@ -162,7 +163,7 @@ describe("R2: get_errors() の語境界", () => {
   it("verifier の成功定型文「get_errors() returns empty」は警告しない", () => {
     const text = summarizePipelineResult(
       makeOutputs({ verifier: "✅ All errors resolved (get_errors() returns empty)." }),
-      { simpleMode: true, language: "ja", stepErrorCount: 0 },
+      { simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current" },
     );
     expect(text).toContain("正常に生成されました");
     expect(text).not.toContain("一部の問題が検出されました");
@@ -181,7 +182,7 @@ describe("R3: critical は visual_qa のみ", () => {
   it("verifier の「No critical issues」は警告しない", () => {
     const text = summarizePipelineResult(
       makeOutputs({ verifier: "No critical issues found", visual_qa: "✅ PASS" }),
-      { simpleMode: true, language: "ja", stepErrorCount: 0 },
+      { simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current" },
     );
     expect(text).toContain("正常に生成されました");
     expect(text).not.toContain("一部の問題が検出されました");
@@ -201,7 +202,7 @@ describe("R4: 後置否定と否定窓の精度", () => {
   for (const text of suppressedAfter) {
     it(`後置否定で抑制: ${text}`, () => {
       const out = summarizePipelineResult(makeOutputs({ verifier: text }), {
-        simpleMode: true, language: "ja", stepErrorCount: 0,
+        simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current",
       });
       expect(out).toContain("正常に生成されました");
       expect(out).not.toContain("一部の問題が検出されました");
@@ -227,7 +228,7 @@ describe("R6: 直後アンカーの日本語否定（〜もなく / 〜なく）
   for (const text of suppressed) {
     it(`抑制する（偽陽性の再発防止）: ${text}`, () => {
       const out = summarizePipelineResult(makeOutputs({ verifier: text }), {
-        simpleMode: true, language: "ja", stepErrorCount: 0,
+        simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current",
       });
       expect(out).toContain("正常に生成されました");
       expect(out).not.toContain("一部の問題が検出されました");
@@ -481,7 +482,7 @@ describe("R11b: visual_qa を実行しないティア（qaVerdict='not-run'）",
   it("日本語: エラーが無ければ正常完了を出す", () => {
     const out = summarizePipelineResult(
       makeOutputs({ coder: "Created src/App.tsx", verifier: "エラーはありません" }),
-      { simpleMode: true, language: "ja", stepErrorCount: 0, qaVerdict: "not-run" },
+      { simpleMode: true, language: "ja", stepErrorCount: 0, qaVerdict: "not-run", flowVerdict: "current" },
     );
     expect(out).toContain("正常に生成されました");
     expect(out).not.toContain("検証が完了しませんでした");
@@ -625,6 +626,257 @@ describe("R14: technical mode も qaVerdict / 中断を反映する", () => {
   });
 });
 
+describe("R15: ランタイムフロー未検証を成功と報告しない", () => {
+  const clean = () => makeOutputs({ verifier: "All good", visual_qa: "✅ PASS" });
+
+  it("日本語: flowVerdict 未指定は不要な成功断言ではなく未検証を伝える", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 0,
+    });
+    expect(out).not.toContain("正常に生成されました");
+    expect(out).toContain("生成完了（動作未検証）— 画面の表示確認のみで、ボタン操作などの動作は検証していません。");
+  });
+
+  it("日本語: not-run と stale は未検証として扱う", () => {
+    for (const flowVerdict of ["not-run", "stale"] as const) {
+      const out = summarizePipelineResult(clean(), {
+        simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict,
+      });
+      expect(out).not.toContain("正常に生成されました");
+      expect(out).toContain("生成完了（動作未検証）");
+    }
+  });
+
+  it("英語: not-run reports runtime behaviour as unverified", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en", stepErrorCount: 0, flowVerdict: "not-run",
+    });
+    expect(out).not.toContain("Generated successfully");
+    expect(out).toContain("Generated — runtime behaviour not verified (only the rendered screen was checked).");
+  });
+
+  it("current なら従来どおり成功を報告する", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current",
+    });
+    expect(out).toContain("✅ **ステータス**: 正常に生成されました");
+    expect(out).not.toContain("動作未検証");
+  });
+
+  it("既存の検証失敗・stale 分岐はフロー判定より優先される", () => {
+    const verificationFailed = summarizePipelineResult(
+      makeOutputs({ verifier: "3 errors found", visual_qa: "✅ PASS" }),
+      { simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "current" },
+    );
+    expect(verificationFailed).toContain("一部の問題が検出されました");
+    expect(verificationFailed).not.toContain("正常に生成されました");
+
+    const stale = summarizePipelineResult(
+      makeOutputs({ verifier: "All good", visual_qa: "❌ FAIL" }),
+      {
+        simpleMode: true, language: "ja", stepErrorCount: 0,
+        qaVerdict: "stale", flowVerdict: "failed",
+      },
+    );
+    expect(stale).toContain("検証で問題が指摘され、修正を適用しました");
+    expect(stale).not.toContain("動作検証に失敗");
+  });
+});
+
+describe("R16: ランタイムフロー検証の失敗をアサーション名とともに報告する", () => {
+  const failures = ["save entry persists after reload", "total updates after a second entry"];
+  const clean = () => makeOutputs({ verifier: "All good", visual_qa: "✅ PASS" });
+
+  it("日本語: 失敗と各アサーション名を列挙する", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 0,
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+    for (const failure of failures) {
+      expect(out).toContain(`- ${failure}`);
+    }
+    expect(out).not.toContain("正常に生成されました");
+  });
+
+  it("英語: failed lists each assertion name", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en", stepErrorCount: 0,
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("❌ **Status**: Generated — runtime verification failed");
+    for (const failure of failures) {
+      expect(out).toContain(`- ${failure}`);
+    }
+    expect(out).not.toContain("Generated successfully");
+  });
+
+  it("flowFailures が空なら箇条書きを出さない（名前を捏造しない）", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 0,
+      flowVerdict: "failed", flowFailures: [],
+    });
+    expect(out).toContain("生成完了（動作検証に失敗）");
+    expect(out).not.toContain("\n- ");
+  });
+});
+
+describe("R17: 失敗ツールを匿名の件数ではなく名前で報告する", () => {
+  const clean = () => makeOutputs({ verifier: "Verification passed", visual_qa: "✅ PASS" });
+
+  it("日本語: ツール名を列挙し、件数表示を使わない", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 2,
+      flowVerdict: "current", stepErrorTools: ["get_errors", "apply_artifact"],
+    });
+    expect(out).toContain("生成中に次のツールでエラーが発生しました: get_errors, apply_artifact（生成は完了しました）。");
+    expect(out).not.toContain("2 件のツールエラー");
+  });
+
+  it("英語: lists unique tool names instead of a count", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en", stepErrorCount: 2,
+      flowVerdict: "current", stepErrorTools: ["get_errors", "apply_artifact"],
+    });
+    expect(out).toContain("get_errors, apply_artifact");
+    expect(out).not.toContain("2 tool error(s)");
+  });
+
+  it("stepErrorTools が空なら従来の件数表示にフォールバックする", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 3,
+      flowVerdict: "current", stepErrorTools: [],
+    });
+    expect(out).toContain("3 件のツールエラー");
+  });
+});
+
+describe("R18: フロー検証失敗は汎用ツールエラー行より優先される", () => {
+  const failures = ["save entry persists after reload", "total updates after a second entry"];
+  const clean = () => makeOutputs({ verifier: "All good", visual_qa: "✅ PASS" });
+
+  it("日本語: run_flow_test の失敗が step エラーでもアサーション名を報告する", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 1, stepErrorTools: ["run_flow_test"],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+    for (const failure of failures) {
+      expect(out).toContain(`- ${failure}`);
+    }
+    expect(out).not.toContain("件のツールエラー");
+    expect(out).toContain("次のツールでエラーが発生しました: run_flow_test");
+    expect(out.indexOf("生成完了（動作検証に失敗）")).toBeLessThan(
+      out.indexOf("次のツールでエラーが発生しました"),
+    );
+  });
+
+  it("日本語: stepErrorTools が空でもフロー失敗が件数行より優先される", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 3, stepErrorTools: [],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("生成完了（動作検証に失敗）");
+    expect(out).toContain(`- ${failures[0]}`);
+    expect(out).toContain("3 件のツールエラー");
+    expect(out.indexOf(`- ${failures[failures.length - 1]}`)).toBeLessThan(
+      out.indexOf("3 件のツールエラー"),
+    );
+  });
+
+  it("英語: a failed flow verdict outranks the generic tool-error line", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en",
+      stepErrorCount: 1, stepErrorTools: ["run_flow_test"],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("❌ **Status**: Generated — runtime verification failed");
+    for (const failure of failures) {
+      expect(out).toContain(`- ${failure}`);
+    }
+    expect(out).toContain("Tool errors occurred during generation: run_flow_test");
+    expect(out.indexOf("Generated — runtime verification failed")).toBeLessThan(
+      out.indexOf("Tool errors occurred during generation"),
+    );
+  });
+
+  it("英語: stepErrorTools が空でもフロー失敗が件数行より優先される", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en",
+      stepErrorCount: 3, stepErrorTools: [],
+      flowVerdict: "failed", flowFailures: failures,
+    });
+    expect(out).toContain("Generated — runtime verification failed");
+    expect(out).toContain(`- ${failures[0]}`);
+    expect(out).toContain("3 tool error(s)");
+    expect(out.indexOf(`- ${failures[failures.length - 1]}`)).toBeLessThan(
+      out.indexOf("3 tool error(s)"),
+    );
+  });
+
+  it("フロー失敗でなければ従来どおりツールエラー行を出す（他分岐の非回帰）", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 2, stepErrorTools: ["get_errors"],
+      flowVerdict: "current",
+    });
+    expect(out).toContain("✅ **ステータス**: 正常に生成されました");
+    expect(out).toContain("生成中に次のツールでエラーが発生しました: get_errors");
+    expect(out.indexOf("✅ **ステータス**: 正常に生成されました")).toBeLessThan(
+      out.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
+    expect(out).not.toContain("動作検証に失敗");
+  });
+});
+
+describe("R19: 実行時フロー判定がツールエラー通知より優先する", () => {
+  const clean = () => makeOutputs({ verifier: "All good", visual_qa: "✅ PASS" });
+
+  it("日本語: current なら成功行の後にツールエラー行を添える", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 1, stepErrorTools: ["read_file"],
+      flowVerdict: "current",
+    });
+    expect(out).toContain("✅ **ステータス**: 正常に生成されました");
+    expect(out).toContain("生成中に次のツールでエラーが発生しました: read_file（生成は完了しました）。");
+    expect(out.indexOf("✅ **ステータス**: 正常に生成されました")).toBeLessThan(
+      out.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
+    expect(out.match(/ℹ️ \*\*ステータス\*\*/g)).toHaveLength(1);
+  });
+
+  it("英語: current keeps the success line followed by the tool-error notice", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en",
+      stepErrorCount: 1, stepErrorTools: ["read_file"],
+      flowVerdict: "current",
+    });
+    expect(out).toContain("✅ **Status**: Generated successfully");
+    expect(out).toContain("ℹ️ **Status**: Tool errors occurred during generation: read_file (the generation completed).");
+    expect(out.indexOf("✅ **Status**: Generated successfully")).toBeLessThan(
+      out.indexOf("ℹ️ **Status**: Tool errors occurred during generation"),
+    );
+  });
+
+  it("not-run のツールエラー行は従来どおり単独のステータス行", () => {
+    for (const language of ["ja", "en"] as const) {
+      const out = summarizePipelineResult(clean(), {
+        simpleMode: true, language,
+        stepErrorCount: 1, stepErrorTools: ["read_file"],
+        flowVerdict: "not-run",
+      });
+      expect(out).toContain(language === "ja" ? "生成中に次のツールでエラーが発生しました" : "Tool errors occurred during generation");
+      expect(out).not.toContain("✅ **Status**: Generated successfully");
+      expect(out).not.toContain("✅ **ステータス**: 正常に生成されました");
+      expect(out).not.toContain("❌ **Status**: Generated — runtime verification failed");
+      expect(out).not.toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+    }
+  });
+});
+
 // ── サマリの未到達分岐（概要抽出 / 警告ヒント / technical の各ステータス） ────
 
 describe("summarizePipelineResult: 概要抽出とステータス行の残り分岐", () => {
@@ -647,7 +899,7 @@ describe("summarizePipelineResult: 概要抽出とステータス行の残り分
   it("simple(英): 警告があっても生成は成功と伝え、ヒント行を添える", () => {
     const out = summarizePipelineResult(
       makeOutputs({ verifier: "⚠️ Warning: unused import", visual_qa: "✅ PASS" }),
-      { simpleMode: true, language: "en", stepErrorCount: 0 },
+      { simpleMode: true, language: "en", stepErrorCount: 0, flowVerdict: "current" },
     );
     expect(out).toContain("✅ **Status**: Generated successfully");
     expect(out).toContain("💡 **Tip**: Some warnings were found, but the app should work.");

@@ -1,47 +1,47 @@
-# ADR-016: エージェント構成の5段階（ユーザー選択の難易度を廃止）
+# ADR-016: Five agent tiers (user-facing difficulty selector removed)
 
 ## Status
 accepted
 
 ## Context
 
-アプリ作成時にユーザーが選ぶ「難易度（simple / medium / complex）」機能が存在したが、これは本来のユーザー意図（**マルチ/シングルエージェントの構成を段階的に選びたい**）とは別軸の機能だった。さらに既定値 `medium` が triage の自動判定を上書きしてしまい、**自動判定が事実上無効化される**という欠陥があった。
+There was a feature where the user chose a "difficulty (simple / medium / complex)" when creating an app, but it was a feature on a different axis from the user's actual intent (**wanting to choose the multi/single-agent configuration stage by stage**). On top of that, the default value `medium` overrode triage's automatic judgment, which was a defect that **effectively disabled the automatic judgment**.
 
-一方、triage は要求を 1〜5 の複雑度に分類していたが、その出力をエージェント構成へ写すルーティングは if 連鎖で散在しており、L2 と L3 の区別が曖昧（L3 のみ visual_qa を追加）など、5段階と言いながら実質3〜4構成しか存在しなかった。
+Meanwhile, triage classified requests into a complexity of 1–5, but the routing that mapped that output onto an agent configuration was scattered across if-chains, and the distinction between L2 and L3 was ambiguous (only L3 adds visual_qa), so although it was called five tiers, only 3–4 configurations effectively existed.
 
 ## Decision
 
-1. **難易度機能を完全撤去**する。後方互換・マイグレーションは不要（開発段階・未リリースのため）。`DifficultyLevel` 型、`AppMeta.difficulty`、作成ダイアログのセレクタ、AppSwitcher のバッジをすべて削除する。
-2. `orchestrator.ts` に単一テーブル `PIPELINE_TIERS` を新設し、レベル→構成の対応を**1箇所**に集約する。`runWithTriage` は表を引くだけにする。
+1. **Remove the difficulty feature entirely.** No backward compatibility or migration is needed (development stage, unreleased). Delete the `DifficultyLevel` type, `AppMeta.difficulty`, the selector in the creation dialog, and the badge in AppSwitcher.
+2. Add a single table `PIPELINE_TIERS` to `orchestrator.ts` and consolidate the level→configuration mapping in **one place**. `runWithTriage` only looks up the table.
 
-   | レベル | 表示名 | phases | fixRounds | dummyDataRegen |
+   | Level | Display name | phases | fixRounds | dummyDataRegen |
    |---|---|---|---|---|
-   | L1 | 最小 | coder | 0 | false |
-   | L2 | 基本 | coder, verifier | 0 | false |
-   | L3 | 標準 | planner, coder, verifier | 0 | false |
-   | L4 | しっかり | planner, coder, verifier, visual_qa | 1 | true |
-   | L5 | 最大 | planner, coder, verifier, visual_qa | 2 | true |
+   | L1 | Minimal | coder | 0 | false |
+   | L2 | Basic | coder, verifier | 0 | false |
+   | L3 | Standard | planner, coder, verifier | 0 | false |
+   | L4 | Solid | planner, coder, verifier, visual_qa | 1 | true |
+   | L5 | Maximum | planner, coder, verifier, visual_qa | 2 | true |
 
-   修正ループは `visual_qa` の出力から起動するため、`visual_qa` を含まない L1〜L3 の `fixRounds` は 0（L3 の「検証・修正1回」という以前の記述は事実に反していたため訂正）。
-   5段階すべてが異なる `(phases, fixRounds, dummyDataRegen)` の組を持つ。
-3. `MAX_FIX_ROUNDS = 2` のハードコードを廃止し、テーブルの `fixRounds` を参照する。dummy-data 再生成は `maxFixRounds >= 2` というマジック値ではなく、テーブルの `dummyDataRegen` フラグ（L4/L5 で true）で制御する。
-4. triage の判定ロジック・プロンプト・レベル定義の意味は変更しない（ルーティングのみ変更）。
-5. チャット入力近傍に「オート + 最小〜最大」の手動ティアセレクタを追加する。既定はオート。手動選択時は triage の LLM 判定をスキップして即時反映する（コスト削減）。UI には技術用語（L1〜L5、coder/planner/verifier）を出さず、表示名（オート/最小/基本/標準/しっかり/最大）だけを見せる。エージェント構成はホバー/フォーカス時のツールチップにのみ表示する。内部では level 番号（1〜5）を保持し、表示名は i18n で対応付ける。
-6. 直近の triage 結果（`{ level, source: "auto" | "manual", reason? }`）をストアに保持し、セレクタ近傍に1行で「自動判定: 標準」「手動: 標準」のように表示名で可視化する。
+   The fix loop is triggered from the output of `visual_qa`, so `fixRounds` is 0 for L1–L3, which do not include `visual_qa` (the earlier description of L3 as "verify and fix once" contradicted the facts, so it has been corrected).
+   All five tiers have distinct `(phases, fixRounds, dummyDataRegen)` tuples.
+3. Abolish the hardcoded `MAX_FIX_ROUNDS = 2` and reference the table's `fixRounds` instead. Dummy-data regeneration is controlled not by the magic value `maxFixRounds >= 2` but by the table's `dummyDataRegen` flag (true for L4/L5).
+4. Do not change the meaning of triage's judgment logic, prompt, or level definitions (only the routing changes).
+5. Add a manual tier selector "Auto + Minimal–Maximum" near the chat input. The default is Auto. When manually selected, skip triage's LLM judgment and apply immediately (cost reduction). The UI does not expose technical terms (L1–L5, coder/planner/verifier) and shows only the display names (Auto / Minimal / Basic / Standard / Solid / Maximum). The agent configuration is shown only in the tooltip on hover/focus. Internally the level number (1–5) is retained, and the display names are mapped via i18n.
+6. Keep the most recent triage result (`{ level, source: "auto" | "manual", reason? }`) in the store, and visualize it in a single line near the selector using display names, such as "Auto-detected: Standard" or "Manual: Standard".
 
 ## Alternatives Considered
 
-- **難易度を triage のヒントとして残す**: 既定 `medium` が自動判定を上書きする欠陥の温床であり、ユーザー意図とも別軸のため却下。
-- **難易度→ティアのマッピングで後方互換を取る**: 未リリースで移行対象が存在せず、不要な複雑さを持ち込むため却下。
-- **`runPipeline` / `runPipelineForLevel` の if 連鎖を各所に残す**: 構成の分岐が分散し、triage の意味と実際の構成が乖離し続けるため却下。表引きに一本化する。
-- **AppSettings（config.json 永続化）にティア選択を追加**: デスクトップの設定は Rust 側の構造体を通るため、Rust を変更せずに自然に永続化できない。今回はストア（非永続）で保持し、既定オートに戻る挙動を許容する。新規の永続化層は作らない。
-- **大規模なパネル/モーダルで規模を表示**: 既存 UX に反し過剰なため却下。セレクタ近傍の1行表示に留める。
+- **Keep difficulty as a hint for triage**: rejected because the default `medium` is a breeding ground for the defect of overriding automatic judgment, and it is on a different axis from user intent.
+- **Preserve backward compatibility via a difficulty→tier mapping**: rejected because nothing has been released and there are no migration targets, so it only introduces unnecessary complexity.
+- **Leave the if-chains of `runPipeline` / `runPipelineForLevel` scattered in various places**: rejected because configuration branching is dispersed and the meaning of triage keeps diverging from the actual configuration. Unify into a table lookup.
+- **Add tier selection to AppSettings (config.json persistence)**: rejected because desktop settings go through structs on the Rust side and cannot be naturally persisted without changing Rust. Hold it in the store (non-persistent) for now and accept the behavior of returning to Auto by default. Do not create a new persistence layer.
+- **Show the scale in a large panel/modal**: rejected because it is excessive and contrary to the existing UX. Keep it to a one-line display near the selector.
 
 ## Consequences
 
-- ユーザーはオートのまま triage に委ねることも、表示名（最小〜最大）で L1〜L5 を明示的に選ぶこともできる。
-- 既定のオートでは難易度による上書きが消え、triage の自動判定が正しく機能する。
-- 5段階それぞれが異なるエージェント構成になり、レベルと構成の対応がコード上で自明になる。
-- 手動選択は triage 呼び出しを1回分スキップするため、レイテンシとコストがわずかに減る。
-- ティア選択はセッション内のみ保持され、再起動後はオートに戻る（永続化が必要になれば別途 ADR で扱う）。
-- 既存の難易度関連テストは削除し、5段階マッピング・手動オーバーライド・fixRounds/dummyDataRegen のレベル依存性のテストに置換した。
+- Users can leave it on Auto and entrust it to triage, or explicitly choose L1–L5 by display name (Minimal–Maximum).
+- With the default Auto, the difficulty-based override disappears and triage's automatic judgment works correctly.
+- Each of the five tiers has a distinct agent configuration, making the level↔configuration mapping self-evident in the code.
+- Manual selection skips one triage call, slightly reducing latency and cost.
+- Tier selection is retained only within the session and returns to Auto after a restart (if persistence becomes necessary, it will be handled in a separate ADR).
+- The existing difficulty-related tests were deleted and replaced with tests for the five-tier mapping, the manual override, and the level dependence of fixRounds/dummyDataRegen.

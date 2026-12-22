@@ -30,7 +30,11 @@
     "simpleMode": "Simple Mode",
     "simpleModeDescription": "Keep AI responses concise — describe only what features were added or what was fixed, in plain language",
     "language": "Language",
-    "provider": "Provider"
+    "provider": "Provider",
+    "about": "About",
+    "version": "Version",
+    "officialSite": "Official Website",
+    "githubRepo": "GitHub Repository"
   },
   "languages": {
     "ja": "日本語",
@@ -140,6 +144,7 @@
     "manualInstall": "Manual Install",
     "autoSetup": "Auto Setup",
     "autoSetupUnavailable": "Auto setup is not available",
+    "manualSetupOnly": "Automatic setup is available on Windows only. Install the missing tools manually using the links above, then re-check.",
     "wingetNotFound": "Windows Package Manager (winget) was not found.",
     "howToInstallWinget": "How to install winget:",
     "updateAppInstaller": "Update App Installer from Microsoft Store",
@@ -387,9 +392,7 @@
       "title2": "with AI, on Desktop",
       "subtitle": "Just describe what you want. AI generates your app as real files on disk and shows it in a local preview. Your data never leaves your computer.",
       "storeButton": "Get it from Microsoft Store",
-      "downloadButton": "Download from GitHub",
-      "tryButton": "Try in Browser",
-      "tryNote": "⚠️ The browser version is for evaluation only. Data is stored in your browser (IndexedDB), which is less secure than the desktop app."
+      "downloadButton": "Download from GitHub"
     },
     "demo": {
       "userMessage": "Create a task management app",
@@ -412,25 +415,18 @@
       "item6Title": "Choose Your AI",
       "item6Desc": "Bring your own API key for OpenAI, Anthropic, Google, and more. Or use Ollama — run everything locally for free."
     },
-    "browserSection": {
-      "title": "Also Available in Your Browser",
-      "desc": "The web version lets you try the core DeskSpawn experience in your browser. No installation required.",
-      "warning": "⚠️ The browser version is for evaluation only. API keys and app data are stored in your browser (IndexedDB), which is less secure than the desktop app (OS keychain + local files). For serious work, use the desktop app.",
-      "tryButton": "Try in Browser"
-    },
     "requirements": {
       "title": "Requirements",
       "desktopTitle": "Desktop App",
       "desktopDesc": "Windows 10 / 11 (WebView2 preinstalled)",
-      "webTitle": "Web Version (Evaluation)",
-      "webDesc": "Chrome 105+ / Edge 105+ recommended. Preview and some features require a Chromium-based browser."
+      "webTitle": "Official Website",
+      "webDesc": "Visit deskspawn.pages.dev for product details, download links and documentation. The site is a static landing page; building apps requires the desktop app."
     },
     "cta": {
       "title": "Ready to build your first app?",
       "subtitle": "Download and install, and you're ready in minutes.",
       "storeButton": "Get it from Microsoft Store",
-      "downloadButton": "Download from GitHub",
-      "tryButton": "Try in Browser"
+      "downloadButton": "Download from GitHub"
     },
     "footer": "DeskSpawn — Build apps with AI. No coding required."
   },
@@ -457,11 +453,45 @@
     "localBadge": "Local :{{port}}",
     "openInBrowser": "Open in browser"
   },
+  "db": {
+    "title": "Database",
+    "toggle": "Show database inspector",
+    "showPreview": "Show preview",
+    "tabEr": "ER Diagram",
+    "tabTables": "Tables",
+    "tabData": "Data",
+    "noApp": "Select or create an app to inspect its database",
+    "noDatabase": "This app has no database yet",
+    "noTables": "No tables found",
+    "loading": "Loading database...",
+    "errorLoad": "Failed to load database",
+    "errorRows": "Failed to load rows",
+    "selectTable": "Select a table to browse its rows",
+    "rows": "{{count}} rows",
+    "rowsAffected": "{{count}} row(s) affected",
+    "pk": "PK",
+    "nullValue": "NULL",
+    "previous": "Previous",
+    "next": "Next",
+    "page": "Page {{page}} of {{pages}}",
+    "editMode": "Edit mode",
+    "readOnlyNotice": "Read-only: this app is not owned by you, so changes are disabled.",
+    "confirmDelete": "Delete this row?",
+    "noPrimaryKey": "This table has no primary key, so its rows cannot be edited",
+    "actions": "Actions",
+    "delete": "Delete",
+    "sqlTitle": "SQL",
+    "sqlPlaceholder": "Enter a SQL statement",
+    "runSql": "Run SQL",
+    "sqlError": "SQL error"
+  },
   "statusBar": {
     "idle": "Idle",
     "complete": "Done",
     "error": "Error",
     "sidecarConnected": "Sidecar ✓",
-    "sidecarOffline": "Sidecar offline"
+    "sidecarOffline": "Sidecar offline",
+    "openSite": "Open official website",
+    "openRepo": "Open GitHub repository"
   }
 }
