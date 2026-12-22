@@ -223,16 +223,29 @@ export class DesktopPreviewManager {
     }
   }
 
-  /** ファイル変更をサイドカーに同期する（Vite HMR が自動反映）。
-   *  デスクトップ版では実体ディレクトリをRust IPCで直接書き込むため、
-   *  ファイル同期は不要。viteのHMRが自動反映する（ADR-008）。 */
+  /** ファイル送信なしでサイドカーに再パッチを依頼する（最良努力） */
+  private async syncForFlowHarness(appId: string): Promise<void> {
+    try {
+      await sidecarFetch("/api/preview/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ appId }),
+        signal: AbortSignal.timeout(1500),
+      });
+    } catch {
+      // 再パッチ失敗はプレビュー起動を妨げない
+    }
+  }
+
+  /** デスクトップではファイル同期は不要（Vite HMR がファイル変更を反映、ADR-008）。
+   *  サイドカーの /api/preview/sync に flow-harness パッチの再適用だけを依頼する。 */
   async syncAndReload(appId: string): Promise<void> {
     if (this._appId !== appId) {
       await this.boot(appId);
+      void this.syncForFlowHarness(appId);
       return;
     }
-    // 実体を直接編集しているため、再同期は不要（HMRが反映）。
-    // ただし旧フロー（files送信）との互換のため、ここでは何もしない。
+    void this.syncForFlowHarness(appId);
     this.setState({ status: "ready" });
   }
 

@@ -55,6 +55,7 @@ You are in **Simple Mode**. Describe your plan in plain, accessible language:
 - Acceptance steps and assertions must describe only user-visible outcomes (what appears on screen, counts, totals, text). Never include destructive actions such as delete, clear, reset, or remove.
 - action must be "click" or "type"; kind must be one of "count", "text-contains", "sum", "not-blank".
 - Every asserted element must be given a stable data-testid attribute that the coder will render. Use those data-testid selectors in selector.
+- not-blank reads the element's value (inputs) or text and needs a selector; use expected: false when the field or text must become empty.
 - Each concern gets its own file (types/, store/, components/, hooks/).
 - App.tsx is the composition root only.
 - IndexedDB via @/lib/storage for all persistent data.

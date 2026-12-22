@@ -766,7 +766,10 @@ describe("R18: フロー検証失敗は汎用ツールエラー行より優先�
       expect(out).toContain(`- ${failure}`);
     }
     expect(out).not.toContain("件のツールエラー");
-    expect(out).not.toContain("次のツールでエラーが発生しました");
+    expect(out).toContain("次のツールでエラーが発生しました: run_flow_test");
+    expect(out.indexOf("生成完了（動作検証に失敗）")).toBeLessThan(
+      out.indexOf("次のツールでエラーが発生しました"),
+    );
   });
 
   it("日本語: stepErrorTools が空でもフロー失敗が件数行より優先される", () => {
@@ -777,7 +780,10 @@ describe("R18: フロー検証失敗は汎用ツールエラー行より優先�
     });
     expect(out).toContain("生成完了（動作検証に失敗）");
     expect(out).toContain(`- ${failures[0]}`);
-    expect(out).not.toContain("3 件のツールエラー");
+    expect(out).toContain("3 件のツールエラー");
+    expect(out.indexOf(`- ${failures[failures.length - 1]}`)).toBeLessThan(
+      out.indexOf("3 件のツールエラー"),
+    );
   });
 
   it("英語: a failed flow verdict outranks the generic tool-error line", () => {
@@ -790,8 +796,10 @@ describe("R18: フロー検証失敗は汎用ツールエラー行より優先�
     for (const failure of failures) {
       expect(out).toContain(`- ${failure}`);
     }
-    expect(out).not.toContain("tool error");
-    expect(out).not.toContain("Tool errors occurred during generation");
+    expect(out).toContain("Tool errors occurred during generation: run_flow_test");
+    expect(out.indexOf("Generated — runtime verification failed")).toBeLessThan(
+      out.indexOf("Tool errors occurred during generation"),
+    );
   });
 
   it("英語: stepErrorTools が空でもフロー失敗が件数行より優先される", () => {
@@ -802,7 +810,10 @@ describe("R18: フロー検証失敗は汎用ツールエラー行より優先�
     });
     expect(out).toContain("Generated — runtime verification failed");
     expect(out).toContain(`- ${failures[0]}`);
-    expect(out).not.toContain("3 tool error(s)");
+    expect(out).toContain("3 tool error(s)");
+    expect(out.indexOf(`- ${failures[failures.length - 1]}`)).toBeLessThan(
+      out.indexOf("3 tool error(s)"),
+    );
   });
 
   it("フロー失敗でなければ従来どおりツールエラー行を出す（他分岐の非回帰）", () => {
@@ -811,8 +822,58 @@ describe("R18: フロー検証失敗は汎用ツールエラー行より優先�
       stepErrorCount: 2, stepErrorTools: ["get_errors"],
       flowVerdict: "current",
     });
+    expect(out).toContain("✅ **ステータス**: 正常に生成されました");
     expect(out).toContain("生成中に次のツールでエラーが発生しました: get_errors");
+    expect(out.indexOf("✅ **ステータス**: 正常に生成されました")).toBeLessThan(
+      out.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
     expect(out).not.toContain("動作検証に失敗");
+  });
+});
+
+describe("R19: 実行時フロー判定がツールエラー通知より優先する", () => {
+  const clean = () => makeOutputs({ verifier: "All good", visual_qa: "✅ PASS" });
+
+  it("日本語: current なら成功行の後にツールエラー行を添える", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja",
+      stepErrorCount: 1, stepErrorTools: ["read_file"],
+      flowVerdict: "current",
+    });
+    expect(out).toContain("✅ **ステータス**: 正常に生成されました");
+    expect(out).toContain("生成中に次のツールでエラーが発生しました: read_file（生成は完了しました）。");
+    expect(out.indexOf("✅ **ステータス**: 正常に生成されました")).toBeLessThan(
+      out.indexOf("生成中に次のツールでエラーが発生しました"),
+    );
+    expect(out.match(/ℹ️ \*\*ステータス\*\*/g)).toHaveLength(1);
+  });
+
+  it("英語: current keeps the success line followed by the tool-error notice", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en",
+      stepErrorCount: 1, stepErrorTools: ["read_file"],
+      flowVerdict: "current",
+    });
+    expect(out).toContain("✅ **Status**: Generated successfully");
+    expect(out).toContain("ℹ️ **Status**: Tool errors occurred during generation: read_file (the generation completed).");
+    expect(out.indexOf("✅ **Status**: Generated successfully")).toBeLessThan(
+      out.indexOf("ℹ️ **Status**: Tool errors occurred during generation"),
+    );
+  });
+
+  it("not-run のツールエラー行は従来どおり単独のステータス行", () => {
+    for (const language of ["ja", "en"] as const) {
+      const out = summarizePipelineResult(clean(), {
+        simpleMode: true, language,
+        stepErrorCount: 1, stepErrorTools: ["read_file"],
+        flowVerdict: "not-run",
+      });
+      expect(out).toContain(language === "ja" ? "生成中に次のツールでエラーが発生しました" : "Tool errors occurred during generation");
+      expect(out).not.toContain("✅ **Status**: Generated successfully");
+      expect(out).not.toContain("✅ **ステータス**: 正常に生成されました");
+      expect(out).not.toContain("❌ **Status**: Generated — runtime verification failed");
+      expect(out).not.toContain("❌ **ステータス**: 生成完了（動作検証に失敗）");
+    }
   });
 });
 

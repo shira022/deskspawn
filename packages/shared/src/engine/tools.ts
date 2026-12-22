@@ -137,12 +137,28 @@ const FlowStepSchema = z.object({
   value: z.string().optional().describe('Text to type; action="type" only'),
 });
 
-const FlowAssertionSchema = z.object({
+const FlowAssertionBase = {
   label: z.string().describe('Short human-readable name, used in reports'),
-  kind: z.enum(['count', 'text-contains', 'sum', 'not-blank']),
   selector: z.string().optional().describe('CSS selector the assertion reads'),
-  expected: z.union([z.string(), z.number()]).optional(),
-});
+};
+
+const FlowScalarExpectedSchema = z
+  .union([z.string(), z.number()])
+  .optional();
+
+const FlowAssertionSchema = z.discriminatedUnion('kind', [
+  z.object({ ...FlowAssertionBase, kind: z.literal('count'), expected: FlowScalarExpectedSchema }),
+  z.object({ ...FlowAssertionBase, kind: z.literal('text-contains'), expected: FlowScalarExpectedSchema }),
+  z.object({ ...FlowAssertionBase, kind: z.literal('sum'), expected: FlowScalarExpectedSchema }),
+  z.object({
+    ...FlowAssertionBase,
+    kind: z.literal('not-blank'),
+    expected: z
+      .boolean()
+      .optional()
+      .describe('false requires the field/text to be empty; omitted requires non-empty'),
+  }),
+]);
 
 export const FlowTestInputSchema = z.object({
   steps: z.array(FlowStepSchema).min(1).max(10),

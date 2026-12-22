@@ -19,7 +19,7 @@ vi.mock("html2canvas", () => ({ default: vi.fn() }));
 vi.mock("pixelmatch", () => ({ default: vi.fn() }));
 
 import { evaluateFlowAssertion, resolveFlowTarget, runFlowTest } from "./tool-executors";
-import type { FlowAssertion } from "./tools";
+import type { FlowAssertion, FlowTestInput } from "./tools";
 
 function mountFixture(): Document {
   document.body.innerHTML = `
@@ -38,8 +38,8 @@ function mountFixture(): Document {
   return document;
 }
 
-function assertion(overrides: Partial<FlowAssertion>): FlowAssertion {
-  return { label: "check", kind: "not-blank", ...overrides };
+function assertion(overrides: Record<string, unknown>): FlowAssertion {
+  return { label: "check", kind: "not-blank", ...overrides } as FlowAssertion;
 }
 
 describe("resolveFlowTarget", () => {
@@ -83,6 +83,12 @@ describe("evaluateFlowAssertion", () => {
       label: "one row", kind: "count", selector: "[data-testid='expense-row']", expected: 1,
     }));
     expect(fail.passed).toBe(false);
+
+    const booleanExpected = evaluateFlowAssertion(document, assertion({
+      label: "boolean expected", kind: "count", selector: "[data-testid='expense-row']",
+      expected: true,
+    }));
+    expect(booleanExpected).toMatchObject({ actual: undefined, passed: false });
   });
 
   it("text-contains reads the matched element text", () => {
@@ -108,10 +114,92 @@ describe("evaluateFlowAssertion", () => {
     expect(withoutDataValue.passed).toBe(true);
   });
 
-  it("not-blank checks the document body text", () => {
-    expect(evaluateFlowAssertion(document, assertion({ label: "not blank" })).passed).toBe(true);
+  it("not-blank checks the document body text when no selector is given", () => {
+    const pass = evaluateFlowAssertion(document, assertion({ label: "not blank" }));
+    expect(pass.passed).toBe(true);
+    expect(pass.actual).toContain("Save entry now");
     document.body.innerHTML = "<div></div>";
-    expect(evaluateFlowAssertion(document, assertion({ label: "blank" })).passed).toBe(false);
+    const blank = evaluateFlowAssertion(document, assertion({ label: "blank" }));
+    expect(blank.passed).toBe(false);
+    expect(blank.actual).toBe("");
+  });
+
+  it("not-blank reads the value of a selected input and honours expected: false", () => {
+    const selected = "[data-testid='amount-input']";
+    const pass = evaluateFlowAssertion(document, assertion({ label: "amount filled", selector: selected }));
+    expect(pass).toMatchObject({ actual: "1200", passed: true });
+
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "string expected ignored", selector: selected, expected: "x",
+    }))).toMatchObject({ actual: "1200", passed: true });
+
+    const expectsEmpty = evaluateFlowAssertion(document, assertion({
+      label: "amount empty", selector: selected, expected: false,
+    }));
+    expect(expectsEmpty).toMatchObject({ actual: "1200", passed: false });
+
+    (document.querySelector(selected) as HTMLInputElement).value = "   ";
+    const empty = evaluateFlowAssertion(document, assertion({ label: "amount empty", selector: selected }));
+    expect(empty).toMatchObject({ actual: "", passed: false });
+
+    const inverted = evaluateFlowAssertion(document, assertion({
+      label: "amount cleared", selector: selected, expected: false,
+    }));
+    expect(inverted).toMatchObject({ actual: "", passed: true });
+
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "string expected ignored on empty", selector: selected, expected: "x",
+    }))).toMatchObject({ actual: "", passed: false });
+  });
+
+  it("not-blank reads the text of a non-input element and honours expected: false", () => {
+    const pass = evaluateFlowAssertion(document, assertion({
+      label: "receipt text", selector: "[data-testid='total']",
+    }));
+    expect(pass).toMatchObject({ actual: "Total: 19.5", passed: true });
+
+    const expectsEmpty = evaluateFlowAssertion(document, assertion({
+      label: "receipt empty", selector: "[data-testid='total']", expected: false,
+    }));
+    expect(expectsEmpty).toMatchObject({ actual: "Total: 19.5", passed: false });
+  });
+
+  it("not-blank reads textarea and select values", () => {
+    document.body.innerHTML = `
+      <textarea id="notes"></textarea>
+      <select id="choice"><option value="">--</option><option value="yes">Yes</option></select>`;
+    const notes = document.getElementById("notes") as HTMLTextAreaElement;
+    const choice = document.getElementById("choice") as HTMLSelectElement;
+
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "notes empty", selector: "#notes", expected: false,
+    }))).toMatchObject({ actual: "", passed: true });
+    notes.value = "hello";
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "notes filled", selector: "#notes",
+    }))).toMatchObject({ actual: "hello", passed: true });
+
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "choice empty", selector: "#choice", expected: false,
+    }))).toMatchObject({ actual: "", passed: true });
+    choice.value = "yes";
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "choice filled", selector: "#choice",
+    }))).toMatchObject({ actual: "yes", passed: true });
+  });
+
+  it("not-blank fails with an undefined actual when the selector element is missing, even with expected: false", () => {
+    const result = evaluateFlowAssertion(document, assertion({
+      label: "missing field", selector: "[data-testid='does-not-exist']",
+    }));
+    expect(result.passed).toBe(false);
+    expect(result.actual).toBeUndefined();
+
+    const inverted = evaluateFlowAssertion(document, assertion({
+      label: "missing field", selector: "[data-testid='does-not-exist']", expected: false,
+    }));
+    expect(inverted.passed).toBe(false);
+    expect(inverted.actual).toBeUndefined();
   });
 
   it("a missing selector never passes and reports an undefined actual", () => {
@@ -154,6 +242,17 @@ describe("evaluateFlowAssertion", () => {
   });
 });
 
+function mountSameOriginIframe(): HTMLIFrameElement {
+  const iframe = document.createElement("iframe");
+  iframe.id = "preview-iframe";
+  document.body.appendChild(iframe);
+  Object.defineProperty(iframe, "src", {
+    configurable: true,
+    value: `${window.location.origin}/`,
+  });
+  return iframe;
+}
+
 describe("runFlowTest", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
@@ -173,10 +272,35 @@ describe("runFlowTest", () => {
     });
   });
 
-  it("reports failed assertion labels and captured console errors", async () => {
+  it("returns unavailable for an empty or about:blank iframe src", async () => {
+    const criteria: FlowTestInput = {
+      steps: [{ action: "click", target: "text=Save entry" }],
+      assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+    };
+    const expected = {
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: ["preview iframe not available"],
+    };
     const iframe = document.createElement("iframe");
     iframe.id = "preview-iframe";
     document.body.appendChild(iframe);
+    expect(await runFlowTest(criteria)).toEqual(expected);
+
+    iframe.src = "about:blank";
+    expect(await runFlowTest(criteria)).toEqual(expected);
+
+    iframe.src = "about:blank#x";
+    expect(await runFlowTest(criteria)).toEqual(expected);
+
+    iframe.src = "javascript:void(0)";
+    expect(await runFlowTest(criteria)).toEqual(expected);
+  });
+
+  it("reports failed assertion labels and captured console errors", async () => {
+    const iframe = mountSameOriginIframe();
     const doc = iframe.contentDocument!;
     doc.body.innerHTML = '<p data-testid="status">ready</p>';
     (iframe.contentWindow as unknown as { __deskspawn_errors: string[] }).__deskspawn_errors = ["boom"];
@@ -195,9 +319,7 @@ describe("runFlowTest", () => {
   });
 
   it("does not click any button for an empty text= label", async () => {
-    const iframe = document.createElement("iframe");
-    iframe.id = "preview-iframe";
-    document.body.appendChild(iframe);
+    const iframe = mountSameOriginIframe();
     const doc = iframe.contentDocument!;
     doc.body.innerHTML = '<button id="danger">Delete everything</button>';
     const clickSpy = vi.fn();
@@ -212,9 +334,7 @@ describe("runFlowTest", () => {
   });
 
   it("settles even when the preview window never fires animation frames", async () => {
-    const iframe = document.createElement("iframe");
-    iframe.id = "preview-iframe";
-    document.body.appendChild(iframe);
+    const iframe = mountSameOriginIframe();
     const doc = iframe.contentDocument!;
     doc.body.innerHTML = '<button id="add">Add</button>';
     Object.defineProperty(iframe.contentWindow!, "requestAnimationFrame", {

@@ -17,6 +17,15 @@ import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
 import type { FlowAssertion, FlowTestInput } from "./tools";
+import {
+  FLOW_IFRAME_UNAVAILABLE_NOTE,
+  runFlowTestViaPostMessage,
+  type FlowAssertionResult,
+  type FlowTestResult,
+} from "./flow-harness";
+
+// Preserves the pre-ADR-027 export surface for downstream consumers.
+export type { FlowAssertionResult, FlowTestResult } from "./flow-harness";
 
 // ── App ID management ──────────────────────────────────────────────────────
 
@@ -887,22 +896,6 @@ const delay = (ms: number): Promise<void> =>
 
 // ── Runtime Flow Test ──────────────────────────────────────────────────────────
 
-export interface FlowAssertionResult {
-  label: string;
-  kind: 'count' | 'text-contains' | 'sum' | 'not-blank';
-  expected?: string | number;
-  actual?: string | number;
-  passed: boolean;
-}
-
-export interface FlowTestResult {
-  ran: boolean;
-  passed: boolean;
-  results: FlowAssertionResult[];
-  failures: string[];
-  notes: string[];
-}
-
 type FlowWindow = Window & {
   HTMLInputElement: typeof HTMLInputElement;
   HTMLTextAreaElement: typeof HTMLTextAreaElement;
@@ -959,20 +952,20 @@ export function evaluateFlowAssertion(doc: Document, a: FlowAssertion): FlowAsse
   const base = { label: a.label, kind: a.kind, expected: a.expected };
   switch (a.kind) {
     case 'count': {
-      if (!a.selector) return { ...base, actual: undefined, passed: false };
+      if (!a.selector || typeof a.expected === 'boolean') return { ...base, actual: undefined, passed: false };
       const actual = safeQueryAll(doc, a.selector).length;
       return { ...base, actual, passed: actual === Number(a.expected) };
     }
     case 'text-contains': {
       if (!a.selector) return { ...base, actual: undefined, passed: false };
-      if (a.expected === undefined || a.expected === null) {
+      if (a.expected === undefined || a.expected === null || typeof a.expected === 'boolean') {
         return { ...base, actual: undefined, passed: false };
       }
       const text = safeQuery(doc, a.selector)?.textContent ?? '';
       return { ...base, actual: text, passed: text.includes(String(a.expected)) };
     }
     case 'sum': {
-      if (!a.selector) return { ...base, actual: undefined, passed: false };
+      if (!a.selector || typeof a.expected === 'boolean') return { ...base, actual: undefined, passed: false };
       let actual = 0;
       for (const el of safeQueryAll(doc, a.selector)) {
         const raw = el.getAttribute('data-value') ?? el.textContent ?? '';
@@ -983,9 +976,20 @@ export function evaluateFlowAssertion(doc: Document, a: FlowAssertion): FlowAsse
       return { ...base, actual, passed: Number.isFinite(expected) && Math.abs(actual - expected) <= 0.01 };
     }
     case 'not-blank': {
-      const body = doc.body;
-      const text = (body?.innerText ?? body?.textContent ?? '').trim();
-      return { ...base, actual: text, passed: text.length > 0 };
+      let raw: string;
+      if (a.selector !== undefined) {
+        const el = safeQuery(doc, a.selector);
+        if (!el) return { ...base, actual: undefined, passed: false };
+        const tag = el.tagName.toLowerCase();
+        raw = tag === 'input' || tag === 'textarea' || tag === 'select'
+          ? String((el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value ?? '')
+          : (el.textContent ?? '');
+      } else {
+        const body = doc.body;
+        raw = body?.innerText ?? body?.textContent ?? '';
+      }
+      const trimmed = raw.trim();
+      return { ...base, actual: trimmed, passed: (trimmed.length > 0) === (a.expected !== false) };
     }
   }
 }
@@ -1030,11 +1034,28 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
     passed: false,
     results: [],
     failures: [],
-    notes: ['preview iframe not available'],
+    notes: [FLOW_IFRAME_UNAVAILABLE_NOTE],
   };
 
   const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
   if (!iframe) return unavailable;
+
+  const src = iframe.src;
+  if (!src) return unavailable;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(src, window.location.href);
+  } catch {
+    return unavailable;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return unavailable;
+  const sameOrigin = parsed.origin === window.location.origin;
+
+  const desktop = isDesktopEnv();
+  if (!sameOrigin) {
+    return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
+  }
 
   let win: FlowWindow | null;
   let doc: Document | null;
@@ -1042,9 +1063,9 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
     win = iframe.contentWindow as FlowWindow | null;
     doc = iframe.contentDocument ?? win?.document ?? null;
   } catch {
-    return unavailable;
+    return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
   }
-  if (!win || !doc) return unavailable;
+  if (!win || !doc) return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
 
   const notes: string[] = [];
   for (const step of input.steps) {
