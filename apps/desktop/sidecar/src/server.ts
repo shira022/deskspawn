@@ -1466,7 +1466,7 @@ app.post('/projects/switch', (req, res) => {
       return;
     }
 
-    const projectDir = path.join(PROJECTS_DIR, projectId);
+    const projectDir = previewDir(projectId);
     if (!fs.existsSync(projectDir)) {
       res.status(404).json({ error: 'Project directory not found', errorCode: 'PROJECT_DIR_NOT_FOUND' });
       return;
@@ -1498,7 +1498,10 @@ function resolveAppDir(appId: string): string {
   if (!validateAppIdLike(appId)) {
     throw new Error('[sidecar] Invalid appId');
   }
-  return path.join(PROJECTS_DIR, appId);
+  // Static-analysis barrier only: strip disallowed characters so static analysis
+  // sees a sanitized path segment. No-op for every ID accepted by validateAppIdLike.
+  const safeId = appId.replace(/[^a-zA-Z0-9_-]/g, '');
+  return path.join(PROJECTS_DIR, safeId);
 }
 
 // Create a checkpoint for an app
@@ -2282,7 +2285,10 @@ function previewDir(projectId: string): string {
   if (!validateAppIdLike(projectId)) {
     throw new Error('[sidecar] Invalid projectId');
   }
-  return path.join(PROJECTS_DIR, projectId);
+  // Static-analysis barrier only: strip disallowed characters so static analysis
+  // sees a sanitized path segment. No-op for every ID accepted by validateAppIdLike.
+  const safeId = projectId.replace(/[^a-zA-Z0-9_-]/g, '');
+  return path.join(PROJECTS_DIR, safeId);
 }
 
 /** Write project files into the project dir (path-traversal safe).
