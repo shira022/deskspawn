@@ -985,7 +985,24 @@ function copyDir(src: string, dst: string) {
 function patchViteConfigForDotDeskspawn(projectDir: string) {
   const viteConfigPath = path.join(projectDir, 'vite.config.ts');
   try {
-    if (!fs.existsSync(viteConfigPath)) return;
+    try {
+      if (fs.lstatSync(viteConfigPath).isSymbolicLink()) {
+        console.warn('[devserver] Refusing to patch symlinked vite.config.ts');
+        return;
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+      console.warn(`[devserver] Failed to inspect vite.config.ts:`, e);
+      return;
+    }
+
+    const projectRealPath = fs.realpathSync(projectDir);
+    const configRealPath = fs.realpathSync(viteConfigPath);
+    if (!configRealPath.startsWith(projectRealPath + path.sep)) {
+      console.warn('[devserver] Refusing to patch vite.config.ts outside project dir');
+      return;
+    }
+
     let content = fs.readFileSync(viteConfigPath, 'utf-8');
     // Only patch if the watch.ignored for .deskspawn is not already present
     if (content.includes('.deskspawn')) return;
@@ -996,7 +1013,7 @@ function patchViteConfigForDotDeskspawn(projectDir: string) {
     if (content.includes(search)) {
       const replacement = `${search},\n    watch: { ignored: ['**/.deskspawn/**'] }`;
       content = content.replace(search, replacement);
-      fs.writeFileSync(viteConfigPath, content, 'utf-8');
+      writeFileAtomic(projectDir, 'vite.config.ts', content);
       console.log(`[devserver] Patched vite.config.ts to ignore .deskspawn/`);
     }
   } catch (e) {

@@ -318,3 +318,55 @@ describe("DesktopPreviewManager boot() url lifecycle", () => {
     expect(final.error).toBeNull();
   });
 });
+
+describe("DesktopPreviewManager syncAndReload()", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function bootReady(manager: DesktopPreviewManager, appId: string): Promise<void> {
+    vi.mocked(sidecarFetch)
+      .mockResolvedValueOnce(jsonResponse(200, { url: "http://localhost:5174/", port: 5174 }))
+      .mockResolvedValueOnce(jsonResponse(200, { ready: true, port: 5174 }));
+    await manager.boot(appId);
+    vi.clearAllMocks();
+  }
+
+  it("POSTs /api/preview/sync with { appId } and stays ready when the re-patch fetch rejects", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const syncStates: PreviewState[] = [];
+    manager.onStateChange((s) => syncStates.push(s));
+
+    vi.mocked(sidecarFetch).mockRejectedValue(new Error("re-patch failed"));
+    await manager.syncAndReload("app-1");
+
+    const syncCalls = vi.mocked(sidecarFetch).mock.calls;
+    expect(syncCalls).toHaveLength(1);
+    expect(syncCalls[0][0]).toBe("/api/preview/sync");
+    expect(syncCalls[0][1]).toMatchObject({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(JSON.parse(String(syncCalls[0][1]?.body))).toEqual({ appId: "app-1" });
+    expect(syncStates.length).toBeGreaterThan(1);
+    expect(syncStates[syncStates.length - 1].status).toBe("ready");
+  });
+
+  it("does not wait for a stalled /api/preview/sync before reporting ready", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const syncStates: PreviewState[] = [];
+    manager.onStateChange((s) => syncStates.push(s));
+
+    vi.mocked(sidecarFetch).mockReturnValue(new Promise<Response>(() => {}));
+    await manager.syncAndReload("app-1");
+
+    expect(vi.mocked(sidecarFetch).mock.calls[0][0]).toBe("/api/preview/sync");
+    expect(syncStates[syncStates.length - 1].status).toBe("ready");
+  });
+});

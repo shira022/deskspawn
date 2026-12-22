@@ -218,7 +218,7 @@ async function executeFlowRequest(
         return;
       }
       const notes = sanitizeStrings(msg.notes);
-      if (notes.includes(FLOW_HARNESS_BUSY_NOTE)) return;
+      if (msg.ran === false && notes.includes(FLOW_HARNESS_BUSY_NOTE)) return;
       finish({
         ran: msg.ran,
         passed: msg.passed,

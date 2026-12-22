@@ -36,8 +36,10 @@ Candidates that were rejected:
    `deskspawn-flow-harness.plugin.mjs` into the generated app root and adds it to the `plugins` array
    (idempotent, marker `deskspawn-flow-harness`). That plugin is `apply: 'serve'`, so a production build
    never sees it, and it is plain app-root content so exported apps keep a resolvable import (both export
-   paths exclude `.deskspawn/`). It serves the harness script at `/__deskspawn/flow-harness.js` and injects
-   `<script type="module" src="/__deskspawn/flow-harness.js">` before `</body>`.
+   paths exclude `.deskspawn/`). It serves the harness script at `/__deskspawn/flow-harness.js` and
+   injects a classic `<script src="/__deskspawn/flow-harness.js"></script>` at head-prepend (not a module
+   script at the end of the body), so the harness installs its message listener and console capture before
+   the generated app's entry module runs.
 2. **The harness is fixed code, never model output.** It mirrors ADR-023's executor semantics: selector or
    `text=` target resolution over buttons and links, `.click()` or a synthetic `MouseEvent`, typing through
    the native value setter followed by `input`/`change`, two animation frames plus a 60ms settle, `count` /

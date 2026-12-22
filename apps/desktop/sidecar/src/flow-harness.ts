@@ -385,9 +385,9 @@ export default function flowHarnessPlugin() {
 }
 `;
 
-const FLOW_HARNESS_IMPORT_PATTERN = /import\s+flowHarnessPlugin\s+from\s+['"]\.\/deskspawn-flow-harness\.plugin\.mjs['"]\s*;?/;
-const FLOW_HARNESS_IMPORT_LINE_PATTERN = /^[ \t]*import\s+flowHarnessPlugin\s+from\s+['"]\.\/deskspawn-flow-harness\.plugin\.mjs['"]\s*;?[ \t]*(?:\r?\n|$)/gm;
-const FLOW_HARNESS_CALL_PATTERN = /flowHarnessPlugin\s*\(/;
+const FLOW_HARNESS_IMPORT_PATTERN = /import[ \t]+flowHarnessPlugin[ \t]+from[ \t]+['"][^'"\r\n]*deskspawn-flow-harness\.plugin(?:\.mjs)?['"][ \t]*;?/g;
+const PLUGINS_ARRAY_ANCHOR = /(?:^[ \t]*|[{,;][ \t]*)plugins[ \t]*:[ \t]*\[/m;
+const FLOW_HARNESS_CALL_PATTERN = /(?:^[ \t]*|[{,;][ \t]*)plugins[ \t]*:[ \t]*\[[^\]]*flowHarnessPlugin[ \t]*\(/m;
 
 function leadingHeaderEnd(content: string): number {
   let index = 0;
@@ -444,15 +444,13 @@ export function patchViteConfigForFlowHarness(projectDir: string): boolean {
     }
 
     const content = fs.readFileSync(viteConfigPath, 'utf-8');
-    const hasCanonicalImport = content.includes(importLine);
-    const hasImport = FLOW_HARNESS_IMPORT_PATTERN.test(content);
-    const hasCall = FLOW_HARNESS_CALL_PATTERN.test(content);
-
-    const anchor = /^(\s*plugins:\s*\[)/m;
-    if (!anchor.test(content) && !/plugins:\s*\[/.test(content)) {
+    if (!PLUGINS_ARRAY_ANCHOR.test(content)) {
       console.warn('[flow-harness] No plugins: [ anchor in vite.config.ts; skipping flow harness injection');
       return false;
     }
+
+    const hasCanonicalImport = content.includes(importLine);
+    const hasCall = FLOW_HARNESS_CALL_PATTERN.test(content);
 
     const pluginPath = path.join(projectDir, FLOW_HARNESS_PLUGIN_FILE);
     try {
@@ -472,23 +470,26 @@ export function patchViteConfigForFlowHarness(projectDir: string): boolean {
 
     if (hasCanonicalImport && hasCall) return false;
 
-    let normalized = hasCanonicalImport || !hasImport
-      ? content
-      : content.replace(FLOW_HARNESS_IMPORT_LINE_PATTERN, '');
-    if (!anchor.test(normalized)) {
-      normalized = normalized.replace(/plugins:\s*\[/, '\nplugins: [');
-    }
+    let keptCanonical = false;
+    const normalized = content.replace(FLOW_HARNESS_IMPORT_PATTERN, (match) => {
+      if (match === importLine && !keptCanonical) {
+        keptCanonical = true;
+        return match;
+      }
+      return '';
+    });
 
     let patched = normalized;
-    if (!hasCanonicalImport) {
+    if (!keptCanonical) {
       const header = `// ${FLOW_HARNESS_MARKER}\n${importLine}\n`;
       const insertAt = leadingHeaderEnd(normalized);
       patched = normalized.slice(0, insertAt) + header + normalized.slice(insertAt);
     }
     if (!hasCall) {
-      patched = patched.replace(anchor, (match, prefix: string, offset: number, full: string) => {
+      patched = patched.replace(PLUGINS_ARRAY_ANCHOR, (match, offset: number, full: string) => {
         const rest = full.slice(offset + match.length);
-        return `${prefix}flowHarnessPlugin(),${/^[ \t]*\r?\n/.test(rest) ? '' : ' '}`;
+        if (/^[ \t]*\]/.test(rest)) return `${match}flowHarnessPlugin()`;
+        return `${match}flowHarnessPlugin(),${/^[ \t]*\r?\n/.test(rest) ? '' : ' '}`;
       });
     }
     writeFileAtomic(projectDir, 'vite.config.ts', patched);

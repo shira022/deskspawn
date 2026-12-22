@@ -24,6 +24,7 @@ import {
   type FlowTestResult,
 } from "./flow-harness";
 
+// Preserves the pre-ADR-027 export surface for downstream consumers.
 export type { FlowAssertionResult, FlowTestResult } from "./flow-harness";
 
 // ── App ID management ──────────────────────────────────────────────────────

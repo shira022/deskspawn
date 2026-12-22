@@ -1,6 +1,7 @@
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import type { Server } from "http";
 import { pathToFileURL } from "url";
 import {
@@ -80,7 +81,8 @@ describe("patchViteConfigForFlowHarness", () => {
     expect(patchViteConfigForFlowHarness(dir)).toBe(true);
     const patched = fs.readFileSync(config, "utf-8");
     expect(patched.match(/import flowHarnessPlugin/g)).toHaveLength(1);
-    expect(patched).toContain("plugins: [flowHarnessPlugin(), ");
+    expect(patched).toContain("plugins: [flowHarnessPlugin()]");
+    expect(patched).not.toContain("flowHarnessPlugin(), ");
     expect(patchViteConfigForFlowHarness(dir)).toBe(false);
   });
 
@@ -101,6 +103,63 @@ describe("patchViteConfigForFlowHarness", () => {
     expect(patched).not.toContain('"./deskspawn-flow-harness.plugin.mjs"');
     expect(patched).toContain("plugins: [flowHarnessPlugin(), tailwindcss(), react()]");
     expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+  });
+
+  it("strips an import with a trailing comment and a same-line, extension-less import", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      'import flowHarnessPlugin from "./deskspawn-flow-harness.plugin.mjs"; // added',
+      "import react from '@vitejs/plugin-react'; import flowHarnessPlugin from 'deskspawn-flow-harness.plugin';",
+      "export default defineConfig({ plugins: [react()] });",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.match(/import flowHarnessPlugin/g)).toHaveLength(1);
+    expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+    expect(patched).toContain("import react from '@vitejs/plugin-react';");
+    expect(patched.match(/flowHarnessPlugin\(\)/g)).toHaveLength(1);
+    expect(patched).toContain("plugins: [flowHarnessPlugin(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+
+  it("inserts the call when a comment or string outside the plugins array mentions flowHarnessPlugin()", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      "// note: flowHarnessPlugin() is required",
+      'const note = "flowHarnessPlugin()";',
+      "export default defineConfig({ plugins: [react()] });",
+      "// flowHarnessPlugin()",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.match(/import flowHarnessPlugin/g)).toHaveLength(1);
+    expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+    expect(patched).toContain("plugins: [flowHarnessPlugin(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+
+  it("patches an empty plugins array without a trailing comma or space", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = "export default defineConfig({ plugins: [] });\n";
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched).toContain("plugins: [flowHarnessPlugin()]");
+    expect(patched).not.toContain("flowHarnessPlugin(), ");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
   });
 
   it("tolerates a canonical import with a missing call and a call with a missing import", () => {
@@ -221,6 +280,12 @@ describe("patchViteConfigForFlowHarness", () => {
     fs.writeFileSync(config, "export default {};\n", "utf-8");
     expect(patchViteConfigForFlowHarness(dir)).toBe(false);
     expect(fs.readFileSync(config, "utf-8")).toBe("export default {};\n");
+    expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
+
+    const commented = "// note: plugins: [ moved elsewhere\nexport default {};\n";
+    fs.writeFileSync(config, commented, "utf-8");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(commented);
     expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
   });
 
@@ -851,63 +916,121 @@ describe("FLOW_HARNESS_SCRIPT", () => {
   });
 });
 
-describe("POST /api/preview/sync", () => {
-  it("re-applies the flow harness patch when no files are sent", async () => {
-    const dir = makeProjectDir();
-    const appsDir = path.join(dir, "apps");
-    fs.mkdirSync(appsDir);
-    const appId = `app-${"a".repeat(32)}`;
+describe("sidecar flow-harness re-patch hooks", () => {
+  const rootDir = fs.mkdtempSync(path.join(process.cwd(), ".flow-harness-server-"));
+  const appsDir = path.join(rootDir, "apps");
+  const unpatchedConfig = [
+    'import path from "path";',
+    "import { defineConfig } from 'vite';",
+    "import react from '@vitejs/plugin-react';",
+    "import tailwindcss from '@tailwindcss/vite';",
+    "",
+    "export default defineConfig({",
+    "  plugins: [tailwindcss(), react()],",
+    "});",
+    "",
+  ].join("\n");
+  let prevRoot: string | undefined;
+  let prevProjects: string | undefined;
+  let server: Server | undefined;
+  let port = 0;
+
+  function makeApp(): { appId: string; projectDir: string; configPath: string } {
+    const appId = `app-${crypto.randomUUID().replace(/-/g, "")}`;
     const projectDir = path.join(appsDir, appId);
     fs.mkdirSync(projectDir);
     const configPath = path.join(projectDir, "vite.config.ts");
-    const unpatched = [
-      'import path from "path";',
-      "import { defineConfig } from 'vite';",
-      "import react from '@vitejs/plugin-react';",
-      "import tailwindcss from '@tailwindcss/vite';",
-      "",
-      "export default defineConfig({",
-      "  plugins: [tailwindcss(), react()],",
-      "});",
-      "",
-    ].join("\n");
-    fs.writeFileSync(configPath, unpatched, "utf-8");
+    fs.writeFileSync(configPath, unpatchedConfig, "utf-8");
+    return { appId, projectDir, configPath };
+  }
 
-    expect(patchViteConfigForFlowHarness(projectDir)).toBe(true);
-    expect(fs.readFileSync(configPath, "utf-8")).toContain("flowHarnessPlugin()");
-    fs.writeFileSync(configPath, unpatched, "utf-8");
+  function expectPatched(projectDir: string, configPath: string): void {
+    const patched = fs.readFileSync(configPath, "utf-8");
+    expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
+    expect(patched).toContain("flowHarnessPlugin()");
+    expect(fs.readFileSync(path.join(projectDir, "deskspawn-flow-harness.plugin.mjs"), "utf-8")).toBe(PLUGIN_FILE_CONTENT);
+  }
 
-    const prevRoot = process.env.DESKSPAWN_ROOT;
-    const prevProjects = process.env.DESKSPAWN_PROJECTS_DIR;
-    process.env.DESKSPAWN_ROOT = dir;
+  beforeAll(async () => {
+    fs.mkdirSync(appsDir);
+    prevRoot = process.env.DESKSPAWN_ROOT;
+    prevProjects = process.env.DESKSPAWN_PROJECTS_DIR;
+    process.env.DESKSPAWN_ROOT = rootDir;
     process.env.DESKSPAWN_PROJECTS_DIR = appsDir;
     delete process.env.DESKSPAWN_AUTH_TOKEN;
-    let server: Server | undefined;
-    try {
-      const { app } = await import("./server.js");
-      server = await new Promise<Server>((resolve) => {
-        const s = app.listen(0, "127.0.0.1", () => resolve(s));
-      });
-      const address = server.address();
-      if (!address || typeof address === "string") throw new Error("no local port");
-      const res = await fetch(`http://127.0.0.1:${address.port}/api/preview/sync`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ appId }),
-      });
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ synced: 0, desktopDirect: true });
+    const { app } = await import("./server.js");
+    server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no local port");
+    port = address.port;
+  });
 
-      const patched = fs.readFileSync(configPath, "utf-8");
-      expect(patched).toContain("import flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';");
-      expect(patched).toContain("flowHarnessPlugin()");
-      expect(fs.readFileSync(path.join(projectDir, "deskspawn-flow-harness.plugin.mjs"), "utf-8")).toBe(PLUGIN_FILE_CONTENT);
-    } finally {
-      if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
-      if (prevRoot === undefined) delete process.env.DESKSPAWN_ROOT;
-      else process.env.DESKSPAWN_ROOT = prevRoot;
-      if (prevProjects === undefined) delete process.env.DESKSPAWN_PROJECTS_DIR;
-      else process.env.DESKSPAWN_PROJECTS_DIR = prevProjects;
-    }
+  afterAll(async () => {
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    if (prevRoot === undefined) delete process.env.DESKSPAWN_ROOT;
+    else process.env.DESKSPAWN_ROOT = prevRoot;
+    if (prevProjects === undefined) delete process.env.DESKSPAWN_PROJECTS_DIR;
+    else process.env.DESKSPAWN_PROJECTS_DIR = prevProjects;
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it("re-applies the flow harness patch when no files are sent to /api/preview/sync", async () => {
+    const { appId, projectDir, configPath } = makeApp();
+    expect(patchViteConfigForFlowHarness(projectDir)).toBe(true);
+    expect(fs.readFileSync(configPath, "utf-8")).toContain("flowHarnessPlugin()");
+    fs.writeFileSync(configPath, unpatchedConfig, "utf-8");
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/preview/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ appId }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ synced: 0, desktopDirect: true });
+    expectPatched(projectDir, configPath);
+  });
+
+  it("re-applies the flow harness patch on the files branch of /api/preview/sync", async () => {
+    const { appId, projectDir, configPath } = makeApp();
+    const res = await fetch(`http://127.0.0.1:${port}/api/preview/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        appId,
+        files: {
+          "vite.config.ts": unpatchedConfig,
+          "src/App.tsx": "export default function App() { return null; }\n",
+        },
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ synced: 2 });
+    expect(fs.readFileSync(path.join(projectDir, "src", "App.tsx"), "utf-8")).toBe(
+      "export default function App() { return null; }\n",
+    );
+    expectPatched(projectDir, configPath);
+  });
+
+  it("re-applies the flow harness patch after /api/checkpoints/restore", async () => {
+    const { appId, projectDir, configPath } = makeApp();
+    const create = await fetch(`http://127.0.0.1:${port}/api/checkpoints`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ appId, checkpointId: "snap-1" }),
+    });
+    expect(create.status).toBe(200);
+    expect(await create.json()).toEqual({ id: "snap-1" });
+    expect(fs.readFileSync(configPath, "utf-8")).toBe(unpatchedConfig);
+
+    const restore = await fetch(`http://127.0.0.1:${port}/api/checkpoints/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ appId, checkpointId: "snap-1" }),
+    });
+    expect(restore.status).toBe(200);
+    expect(await restore.json()).toEqual({ ok: true });
+    expectPatched(projectDir, configPath);
   });
 });

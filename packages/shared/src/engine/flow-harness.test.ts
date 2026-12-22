@@ -317,6 +317,26 @@ describe("runFlowTestViaPostMessage", () => {
     expect(messageRemoves[0][1]).toBe(messageAdds[0][1]);
   });
 
+  it("accepts a ran: true reply whose captured console error mentions the busy note", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
+    const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
+
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, {
+      ran: true,
+      notes: [FLOW_HARNESS_BUSY_NOTE, "captured console error"],
+    });
+    const result = await promise;
+    expect(result).toMatchObject({
+      ran: true,
+      passed: true,
+      notes: [FLOW_HARNESS_BUSY_NOTE, "captured console error"],
+    });
+  });
+
   it("ignores a busy reply and resolves on the later real reply with the same id", async () => {
     vi.useFakeTimers();
     const iframe = mountIframe();
@@ -394,6 +414,8 @@ describe("protocol-constant parity", () => {
     expect(sidecarSource).toContain(FLOW_HARNESS_RESULT_SOURCE);
     expect(sidecarSource).toContain(FLOW_HARNESS_REQUEST_TYPE);
     expect(sidecarSource).toContain(FLOW_HARNESS_RESULT_TYPE);
+    expect(sidecarSource).toContain(FLOW_HARNESS_BUSY_NOTE);
+    expect(sidecarSource).toMatch(/id\.length\s*>\s*100/);
     expect(sidecarSource).toMatch(/MAX_STEPS\s*=\s*10/);
     expect(sidecarSource).toMatch(/MAX_ASSERTIONS\s*=\s*10/);
     expect(sidecarSource).toMatch(/MAX_STRING_LENGTH\s*=\s*500/);
