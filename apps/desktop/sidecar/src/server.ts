@@ -607,7 +607,7 @@ function saveProjectsJson(projects: ProjectMeta[]) {
 }
 
 function createProjectDir(projectId: string, name: string): string {
-  const projectDir = path.join(PROJECTS_DIR, projectId);
+  const projectDir = path.join(PROJECTS_DIR, assertNoPathTraversal(projectId, 'projectId'));
   fs.mkdirSync(projectDir, { recursive: true });
 
   // Copy template files
@@ -1498,10 +1498,7 @@ function resolveAppDir(appId: string): string {
   if (!validateAppIdLike(appId)) {
     throw new Error('[sidecar] Invalid appId');
   }
-  // Static-analysis barrier only: strip disallowed characters so static analysis
-  // sees a sanitized path segment. No-op for every ID accepted by validateAppIdLike.
-  const safeId = appId.replace(/[^a-zA-Z0-9_-]/g, '');
-  return path.join(PROJECTS_DIR, safeId);
+  return path.join(PROJECTS_DIR, assertNoPathTraversal(appId, 'appId'));
 }
 
 // Create a checkpoint for an app
@@ -1661,7 +1658,7 @@ app.delete('/projects/:id', (req, res) => {
     saveProjectsJson(projects);
 
     // Delete project directory
-    const projectDir = path.join(PROJECTS_DIR, id);
+    const projectDir = previewDir(id);
     if (fs.existsSync(projectDir)) {
       fs.rmSync(projectDir, { recursive: true, force: true });
       console.log(`[projects] Deleted project directory: ${projectDir}`);
@@ -2280,15 +2277,20 @@ app.get('/health', (_req, res) => {
 // directory (no preview/ copy). The frontend reads/writes files through Rust
 // IPC; preview endpoints only manage the dev server lifecycle.
 
+/** Reject traversal segments outright (defence in depth; ids are also format-checked first). */
+function assertNoPathTraversal(id: string, label: string): string {
+  if (id.includes('..') || id.includes('/') || id.includes('\\')) {
+    throw new Error(`[sidecar] Invalid ${label}`);
+  }
+  return id;
+}
+
 function previewDir(projectId: string): string {
   // High-1: パストラバーサル防御。path.join に渡す前に ID 形式を検証する。
   if (!validateAppIdLike(projectId)) {
     throw new Error('[sidecar] Invalid projectId');
   }
-  // Static-analysis barrier only: strip disallowed characters so static analysis
-  // sees a sanitized path segment. No-op for every ID accepted by validateAppIdLike.
-  const safeId = projectId.replace(/[^a-zA-Z0-9_-]/g, '');
-  return path.join(PROJECTS_DIR, safeId);
+  return path.join(PROJECTS_DIR, assertNoPathTraversal(projectId, 'projectId'));
 }
 
 /** Write project files into the project dir (path-traversal safe).
