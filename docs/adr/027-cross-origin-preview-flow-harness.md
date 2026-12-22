@@ -39,7 +39,10 @@ Candidates that were rejected:
    paths exclude `.deskspawn/`). It serves the harness script at `/__deskspawn/flow-harness.js` and
    injects a classic `<script src="/__deskspawn/flow-harness.js"></script>` at head-prepend (not a module
    script at the end of the body), so the harness installs its message listener and console capture before
-   the generated app's entry module runs.
+   the generated app's entry module runs. When the config cannot be patched safely (a symlinked
+   `vite.config.ts`, a foreign or differently-named import of the plugin module, a local
+   `flowHarnessPlugin` binding, or no `plugins` array outside comments/strings), the patcher leaves the
+   file untouched and logs a warning; flows for that app then report `not-run` after the timeout.
 2. **The harness is fixed code, never model output.** It mirrors ADR-023's executor semantics: selector or
    `text=` target resolution over buttons and links, `.click()` or a synthetic `MouseEvent`, typing through
    the native value setter followed by `input`/`change`, two animation frames plus a 60ms settle, `count` /
