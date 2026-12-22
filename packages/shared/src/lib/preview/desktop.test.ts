@@ -369,4 +369,34 @@ describe("DesktopPreviewManager syncAndReload()", () => {
     expect(vi.mocked(sidecarFetch).mock.calls[0][0]).toBe("/api/preview/sync");
     expect(syncStates[syncStates.length - 1].status).toBe("ready");
   });
+
+  it("boots and then posts /api/preview/sync with { appId } when the appId differs", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+
+    vi.mocked(sidecarFetch)
+      .mockResolvedValueOnce(jsonResponse(200, { url: "http://localhost:5174/", port: 5174 }))
+      .mockResolvedValueOnce(jsonResponse(200, { ready: true, port: 5174 }))
+      .mockResolvedValueOnce(jsonResponse(200, { synced: 0 }));
+
+    await manager.syncAndReload("app-2");
+    await vi.waitFor(() => {
+      expect(vi.mocked(sidecarFetch).mock.calls.some(([p]) => p === "/api/preview/sync")).toBe(true);
+    });
+
+    const calls = vi.mocked(sidecarFetch).mock.calls;
+    expect(calls[0][0]).toBe("/api/preview/start");
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ appId: "app-2" });
+    expect(calls[1][0]).toBe("/projects/ready");
+    const syncCalls = calls.filter(([p]) => p === "/api/preview/sync");
+    expect(syncCalls).toHaveLength(1);
+    expect(syncCalls[0][0]).toBe("/api/preview/sync");
+    expect(syncCalls[0][1]).toMatchObject({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(JSON.parse(String(syncCalls[0][1]?.body))).toEqual({ appId: "app-2" });
+    expect(manager.appId).toBe("app-2");
+    expect(manager.url).toBe("http://localhost:5174/");
+  });
 });

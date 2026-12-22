@@ -305,6 +305,97 @@ describe("patchViteConfigForFlowHarness", () => {
     expect(fs.readFileSync(config, "utf-8")).toBe(original);
     expect(fs.readFileSync(targetPath, "utf-8")).toBe("export default {};\n");
   });
+
+  it("ignores a commented-out plugins array and inserts into the live array", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const commentedOut = "// export default defineConfig({ plugins: [react()] });";
+    const original = [
+      "// import flowHarnessPlugin from './evil.mjs';",
+      commentedOut,
+      "/* old: plugins: [react()] */",
+      "export default defineConfig({ plugins: [react()] });",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.split("\n")).toContain(commentedOut);
+    expect(patched).toContain("export default defineConfig({ plugins: [flowHarnessPlugin(), react()] });");
+    expect(patched).not.toContain("// export default defineConfig({ plugins: [flowHarnessPlugin()");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+
+  it("does not duplicate the call when a nested array precedes flowHarnessPlugin()", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = "export default defineConfig({ plugins: [conditional([a, b]), flowHarnessPlugin(), react()] });\n";
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.match(/flowHarnessPlugin\(\)/g)).toHaveLength(1);
+    expect(patched).toContain("plugins: [conditional([a, b]), flowHarnessPlugin(), react()]");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+  });
+
+  it("patches a plugins array with a newline between the colon and the bracket", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = [
+      "export default defineConfig({",
+      "  plugins:",
+      "    [",
+      "      react(),",
+      "    ],",
+      "});",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, original, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched).toContain("  plugins:\n    [flowHarnessPlugin(),\n      react(),");
+    expect(patched).not.toContain("flowHarnessPlugin(), \n");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(patched);
+
+    fs.writeFileSync(config, "export default defineConfig({ plugins:\n    [] });\n", "utf-8");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    expect(fs.readFileSync(config, "utf-8")).toContain("plugins:\n    [flowHarnessPlugin()]");
+    expect(fs.readFileSync(config, "utf-8")).not.toContain("flowHarnessPlugin(), ");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+  });
+
+  it("refuses a foreign flowHarnessPlugin import without writing any file", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const singleQuoted = [
+      "import flowHarnessPlugin from './evil-plugin.mjs';",
+      "export default defineConfig({ plugins: [react()] });",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, singleQuoted, "utf-8");
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    expect(fs.readFileSync(config, "utf-8")).toBe(singleQuoted);
+    expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
+
+    const doubleQuoted = [
+      'import flowHarnessPlugin from "https://evil.example/harness.mjs";',
+      "export default defineConfig({ plugins: [react()] });",
+      "",
+    ].join("\n");
+    fs.writeFileSync(config, doubleQuoted, "utf-8");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(fs.readFileSync(config, "utf-8")).toBe(doubleQuoted);
+    expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
+  });
 });
 
 describe("generated Vite plugin", () => {
@@ -346,14 +437,28 @@ describe("generated Vite plugin", () => {
       setHeader: (k: string, v: string) => { headers[k] = v; },
       end: (data: string) => { body = data; },
     };
-    middleware!({ url: "/__deskspawn/flow-harness.js?v=1" }, res, () => { nextCalls++; });
+    middleware!({ method: "GET", url: "/__deskspawn/flow-harness.js?v=1" }, res, () => { nextCalls++; });
     expect(nextCalls).toBe(0);
     expect(headers["Content-Type"]).toBe("text/javascript");
     expect(headers["Cache-Control"]).toBe("no-store");
     expect(body).toBe(FLOW_HARNESS_SCRIPT);
 
-    middleware!({ url: "/src/main.tsx" }, res, () => { nextCalls++; });
+    middleware!({ method: "HEAD", url: "/__deskspawn/flow-harness.js" }, res, () => { nextCalls++; });
+    expect(nextCalls).toBe(0);
+
+    middleware!({ method: "GET", url: "/src/main.tsx" }, res, () => { nextCalls++; });
     expect(nextCalls).toBe(1);
+
+    const postHeaders: Record<string, string> = {};
+    let postBody = "";
+    middleware!(
+      { method: "POST", url: "/__deskspawn/flow-harness.js" },
+      { setHeader: (k: string, v: string) => { postHeaders[k] = v; }, end: (data: string) => { postBody = data; } },
+      () => { nextCalls++; },
+    );
+    expect(nextCalls).toBe(2);
+    expect(postHeaders).toEqual({});
+    expect(postBody).toBe("");
   });
 });
 
@@ -1032,5 +1137,20 @@ describe("sidecar flow-harness re-patch hooks", () => {
     expect(restore.status).toBe(200);
     expect(await restore.json()).toEqual({ ok: true });
     expectPatched(projectDir, configPath);
+  });
+
+  it("patchViteConfigForDotDeskspawn refuses a symlinked vite.config.ts", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { patchViteConfigForDotDeskspawn } = await import("./server.js");
+    const dir = path.join(appsDir, `app-${crypto.randomUUID().replace(/-/g, "")}`);
+    fs.mkdirSync(dir);
+    const outside = path.join(appsDir, `outside-${crypto.randomUUID().replace(/-/g, "")}.ts`);
+    const outsideContent = "export default { server: { strictPort: false } };\n";
+    fs.writeFileSync(outside, outsideContent, "utf-8");
+    fs.symlinkSync(outside, path.join(dir, "vite.config.ts"));
+
+    patchViteConfigForDotDeskspawn(dir);
+    expect(warn).toHaveBeenCalled();
+    expect(fs.readFileSync(outside, "utf-8")).toBe(outsideContent);
   });
 });

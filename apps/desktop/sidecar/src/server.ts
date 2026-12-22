@@ -982,7 +982,7 @@ function copyDir(src: string, dst: string) {
  * Ensure the project's Vite config ignores .deskspawn/ so checkpoint
  * file operations don't trigger unnecessary HMR full-page reloads.
  */
-function patchViteConfigForDotDeskspawn(projectDir: string) {
+export function patchViteConfigForDotDeskspawn(projectDir: string) {
   const viteConfigPath = path.join(projectDir, 'vite.config.ts');
   try {
     try {

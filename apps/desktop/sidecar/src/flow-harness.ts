@@ -366,6 +366,8 @@ export default function flowHarnessPlugin() {
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
+        const method = String(req.method || 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') return next();
         const pathname = String(req.url || '').split('?')[0];
         if (pathname !== '${FLOW_HARNESS_URL}') return next();
         res.setHeader('Content-Type', 'text/javascript');
@@ -386,8 +388,134 @@ export default function flowHarnessPlugin() {
 `;
 
 const FLOW_HARNESS_IMPORT_PATTERN = /import[ \t]+flowHarnessPlugin[ \t]+from[ \t]+['"][^'"\r\n]*deskspawn-flow-harness\.plugin(?:\.mjs)?['"][ \t]*;?/g;
-const PLUGINS_ARRAY_ANCHOR = /(?:^[ \t]*|[{,;][ \t]*)plugins[ \t]*:[ \t]*\[/m;
-const FLOW_HARNESS_CALL_PATTERN = /(?:^[ \t]*|[{,;][ \t]*)plugins[ \t]*:[ \t]*\[[^\]]*flowHarnessPlugin[ \t]*\(/m;
+const FLOW_HARNESS_IMPORT_BINDING = /import[ \t]+flowHarnessPlugin[ \t]+from[ \t]+['"]([^'"\r\n]*)['"]/g;
+const OUR_PLUGIN_SPECIFIER = /^[^'"\r\n]*deskspawn-flow-harness\.plugin(?:\.mjs)?$/;
+const PLUGINS_ARRAY_ANCHOR = /(?:^[ \t]*|[{,;][ \t]*)plugins[ \t]*:\s*\[/mg;
+const FLOW_HARNESS_CALL_PATTERN = /flowHarnessPlugin\s*\(/;
+
+type TextRange = { start: number; end: number };
+
+function findIgnoredRanges(content: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  let i = 0;
+  while (i < content.length) {
+    const ch = content[i];
+    if (ch === '/' && content[i + 1] === '/') {
+      const start = i;
+      const lineEnd = content.indexOf('\n', i + 2);
+      i = lineEnd === -1 ? content.length : lineEnd;
+      ranges.push({ start, end: i });
+      continue;
+    }
+    if (ch === '/' && content[i + 1] === '*') {
+      const start = i;
+      const blockEnd = content.indexOf('*/', i + 2);
+      i = blockEnd === -1 ? content.length : blockEnd + 2;
+      ranges.push({ start, end: i });
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < content.length) {
+        if (content[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (content[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      ranges.push({ start, end: Math.min(i, content.length) });
+      continue;
+    }
+    i++;
+  }
+  return ranges;
+}
+
+function isInRanges(index: number, ranges: TextRange[]): boolean {
+  return ranges.some((r) => index >= r.start && index < r.end);
+}
+
+function blankRanges(content: string, ranges: TextRange[], start: number, end: number): string {
+  let result = '';
+  let cursor = start;
+  for (const r of ranges) {
+    if (r.end <= start || r.start >= end) continue;
+    const from = Math.max(r.start, start);
+    const to = Math.min(r.end, end);
+    result += content.slice(cursor, from) + ' '.repeat(to - from);
+    cursor = to;
+  }
+  return result + content.slice(cursor, end);
+}
+
+function findPluginsAnchor(content: string, ranges: TextRange[]): RegExpExecArray | null {
+  const anchor = new RegExp(PLUGINS_ARRAY_ANCHOR.source, PLUGINS_ARRAY_ANCHOR.flags);
+  for (let match = anchor.exec(content); match; match = anchor.exec(content)) {
+    if (!isInRanges(match.index, ranges)) return match;
+  }
+  return null;
+}
+
+function findArrayClose(content: string, openBracket: number, ranges: TextRange[]): number {
+  let depth = 0;
+  for (let i = openBracket; i < content.length; i++) {
+    if (isInRanges(i, ranges)) continue;
+    if (content[i] === '[') depth++;
+    else if (content[i] === ']') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function pluginsArrayHasFlowHarnessCall(
+  content: string,
+  anchor: RegExpExecArray,
+  ranges: TextRange[],
+): boolean {
+  const openBracket = anchor.index + anchor[0].length - 1;
+  const closeBracket = findArrayClose(content, openBracket, ranges);
+  if (closeBracket === -1) return false;
+  const body = blankRanges(content, ranges, openBracket + 1, closeBracket);
+  return FLOW_HARNESS_CALL_PATTERN.test(body);
+}
+
+function hasForeignFlowHarnessImport(content: string, ranges: TextRange[]): boolean {
+  const pattern = new RegExp(FLOW_HARNESS_IMPORT_BINDING.source, FLOW_HARNESS_IMPORT_BINDING.flags);
+  for (let match = pattern.exec(content); match; match = pattern.exec(content)) {
+    if (isInRanges(match.index, ranges)) continue;
+    if (!OUR_PLUGIN_SPECIFIER.test(match[1])) return true;
+  }
+  return false;
+}
+
+function normalizeFlowHarnessImports(
+  content: string,
+  ranges: TextRange[],
+  canonicalImport: string,
+): { text: string; keptCanonical: boolean } {
+  let text = '';
+  let cursor = 0;
+  let keptCanonical = false;
+  const pattern = new RegExp(FLOW_HARNESS_IMPORT_PATTERN.source, FLOW_HARNESS_IMPORT_PATTERN.flags);
+  for (let match = pattern.exec(content); match; match = pattern.exec(content)) {
+    if (isInRanges(match.index, ranges)) continue;
+    text += content.slice(cursor, match.index);
+    if (match[0] === canonicalImport && !keptCanonical) {
+      text += match[0];
+      keptCanonical = true;
+    }
+    cursor = match.index + match[0].length;
+  }
+  return { text: text + content.slice(cursor), keptCanonical };
+}
 
 function leadingHeaderEnd(content: string): number {
   let index = 0;
@@ -444,13 +572,25 @@ export function patchViteConfigForFlowHarness(projectDir: string): boolean {
     }
 
     const content = fs.readFileSync(viteConfigPath, 'utf-8');
-    if (!PLUGINS_ARRAY_ANCHOR.test(content)) {
+    const ranges = findIgnoredRanges(content);
+    const anchor = findPluginsAnchor(content, ranges);
+    if (!anchor) {
       console.warn('[flow-harness] No plugins: [ anchor in vite.config.ts; skipping flow harness injection');
       return false;
     }
 
-    const hasCanonicalImport = content.includes(importLine);
-    const hasCall = FLOW_HARNESS_CALL_PATTERN.test(content);
+    const openBracket = anchor.index + anchor[0].length - 1;
+    if (findArrayClose(content, openBracket, ranges) === -1) {
+      console.warn('[flow-harness] Unclosed plugins array in vite.config.ts; skipping flow harness injection');
+      return false;
+    }
+    const hasCall = pluginsArrayHasFlowHarnessCall(content, anchor, ranges);
+    if (hasForeignFlowHarnessImport(content, ranges)) {
+      console.warn('[flow-harness] Refusing to patch vite.config.ts with a foreign flowHarnessPlugin import');
+      return false;
+    }
+
+    const { text: normalized, keptCanonical } = normalizeFlowHarnessImports(content, ranges, importLine);
 
     const pluginPath = path.join(projectDir, FLOW_HARNESS_PLUGIN_FILE);
     try {
@@ -468,16 +608,7 @@ export function patchViteConfigForFlowHarness(projectDir: string): boolean {
       writeFileAtomic(projectDir, FLOW_HARNESS_PLUGIN_FILE, PLUGIN_FILE_CONTENT);
     }
 
-    if (hasCanonicalImport && hasCall) return false;
-
-    let keptCanonical = false;
-    const normalized = content.replace(FLOW_HARNESS_IMPORT_PATTERN, (match) => {
-      if (match === importLine && !keptCanonical) {
-        keptCanonical = true;
-        return match;
-      }
-      return '';
-    });
+    if (keptCanonical && hasCall) return false;
 
     let patched = normalized;
     if (!keptCanonical) {
@@ -486,11 +617,19 @@ export function patchViteConfigForFlowHarness(projectDir: string): boolean {
       patched = normalized.slice(0, insertAt) + header + normalized.slice(insertAt);
     }
     if (!hasCall) {
-      patched = patched.replace(PLUGINS_ARRAY_ANCHOR, (match, offset: number, full: string) => {
-        const rest = full.slice(offset + match.length);
-        if (/^[ \t]*\]/.test(rest)) return `${match}flowHarnessPlugin()`;
-        return `${match}flowHarnessPlugin(),${/^[ \t]*\r?\n/.test(rest) ? '' : ' '}`;
-      });
+      const patchedAnchor = findPluginsAnchor(patched, findIgnoredRanges(patched));
+      if (!patchedAnchor) {
+        console.warn('[flow-harness] No plugins: [ anchor in vite.config.ts; skipping flow harness injection');
+        return false;
+      }
+      const insertAt = patchedAnchor.index + patchedAnchor[0].length;
+      const rest = patched.slice(insertAt);
+      const insertion = /^[ \t]*\]/.test(rest)
+        ? 'flowHarnessPlugin()'
+        : /^[ \t]*\r?\n/.test(rest)
+          ? 'flowHarnessPlugin(),'
+          : 'flowHarnessPlugin(), ';
+      patched = patched.slice(0, insertAt) + insertion + patched.slice(insertAt);
     }
     writeFileAtomic(projectDir, 'vite.config.ts', patched);
     return true;
