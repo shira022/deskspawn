@@ -44,7 +44,7 @@
 - In `summarizePipelineResult`, the `hasStepErrors` branch sat before `flowVerdict === 'current'`, so a
   passing runtime gate was hidden behind a harmless `read_file` step error. Show the runtime verdict first
   and append the tool-error line as secondary information.
-- End-to-end verification needs a real generation at 標準 tier (planner emits acceptance). Use the tier
-  selector (オート → 標準); オート classifies small prompts as 基本, which has no planner and therefore no
-  gate. Attach a passive `message` listener in the shell over CDP to observe `flow-result` traffic without
-  touching the app code.
+- End-to-end verification needs a real generation at the Standard tier (planner emits acceptance). Use
+  the tier selector (Auto -> Standard); Auto classifies small prompts as Minimal, which has no planner
+  and therefore no gate. Attach a passive `message` listener in the shell over CDP to observe
+  `flow-result` traffic without touching the app code.
