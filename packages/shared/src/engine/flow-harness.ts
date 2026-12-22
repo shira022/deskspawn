@@ -60,8 +60,9 @@ function sanitizeExpected(
   value: unknown,
   kind: FlowAssertionResult['kind'],
 ): string | number | boolean | undefined {
+  if (kind === 'not-blank') return typeof value === 'boolean' ? value : undefined;
   const scalar = sanitizeScalar(value);
-  return typeof scalar === 'boolean' && kind !== 'not-blank' ? undefined : scalar;
+  return typeof scalar === 'string' || typeof scalar === 'number' ? scalar : undefined;
 }
 
 function sanitizeStrings(raw: unknown): string[] {
@@ -101,14 +102,23 @@ function sanitizeSteps(steps: FlowStep[]): FlowStep[] {
 
 function sanitizeAssertions(assertions: FlowAssertion[]): FlowAssertion[] {
   return assertions.map((assertion) => {
-    const clean: FlowAssertion = {
-      label: clampString(assertion.label),
-      kind: assertion.kind,
-    };
-    if (assertion.selector !== undefined) clean.selector = clampString(assertion.selector);
+    const label = clampString(assertion.label);
+    const selector = assertion.selector !== undefined ? clampString(assertion.selector) : undefined;
     const expected = sanitizeExpected(assertion.expected, assertion.kind);
-    if (expected !== undefined) clean.expected = expected;
-    return clean;
+    switch (assertion.kind) {
+      case 'not-blank': {
+        const clean: FlowAssertion = { label, kind: 'not-blank' };
+        if (selector !== undefined) clean.selector = selector;
+        if (typeof expected === 'boolean') clean.expected = expected;
+        return clean;
+      }
+      default: {
+        const clean: FlowAssertion = { label, kind: assertion.kind };
+        if (selector !== undefined) clean.selector = selector;
+        if (typeof expected === 'string' || typeof expected === 'number') clean.expected = expected;
+        return clean;
+      }
+    }
   });
 }
 

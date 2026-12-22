@@ -579,7 +579,7 @@ describe("generated Vite plugin", () => {
 
 interface FakeElement {
   tagName: string;
-  textContent: string;
+  textContent: string | null;
   value?: string;
   attrs: Record<string, string>;
   click: () => void;
@@ -591,12 +591,12 @@ interface FakeElement {
 
 function fakeElement(
   tagName: string,
-  opts: { text?: string; attrs?: Record<string, string>; value?: string; getAttribute?: (name: string) => string | null } = {},
+  opts: { text?: string | null; attrs?: Record<string, string>; value?: string; getAttribute?: (name: string) => string | null } = {},
 ): FakeElement {
   const listeners: Record<string, Array<() => void>> = {};
   const el: FakeElement = {
     tagName,
-    textContent: opts.text ?? "",
+    textContent: opts.text === undefined ? "" : opts.text,
     value: opts.value,
     attrs: opts.attrs ?? {},
     click: () => { for (const fn of listeners.click ?? []) fn(); },
@@ -1112,7 +1112,7 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     ]);
 
     const nullTextarea = fakeElement("textarea", { attrs: { id: "null-notes" } });
-    const nullText = fakeElement("p", { attrs: { id: "null-text" }, text: null as unknown as string });
+    const nullText = fakeElement("p", { attrs: { id: "null-text" }, text: null });
     const h2 = createHarness([nullTextarea, nullText]);
     h2.emit(req("null-values", {
       assertions: [
@@ -1159,6 +1159,23 @@ describe("FLOW_HARNESS_SCRIPT", () => {
       assertions: [{ label: "blank", kind: "not-blank", selector: "#x", expected: false }],
     }));
     expect(await waitForReply(h.replies, 1)).toMatchObject({ id: "valid-boolean", ran: true });
+  });
+
+  it("rejects a non-boolean expected on a not-blank assertion", async () => {
+    const h = createHarness([]);
+    h.emit(req("string-on-not-blank", {
+      assertions: [{ label: "bad", kind: "not-blank", selector: "#x", expected: "x" }],
+    }));
+    h.emit(req("number-on-not-blank", {
+      assertions: [{ label: "bad", kind: "not-blank", selector: "#x", expected: 0 }],
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(h.replies).toHaveLength(0);
+
+    h.emit(req("valid-not-blank", {
+      assertions: [{ label: "blank", kind: "not-blank", selector: "#x", expected: false }],
+    }));
+    expect(await waitForReply(h.replies, 1)).toMatchObject({ id: "valid-not-blank", ran: true });
   });
 
   it("prefers exact text= matches and ignores an empty text= label", async () => {

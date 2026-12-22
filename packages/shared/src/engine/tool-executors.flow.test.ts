@@ -38,8 +38,8 @@ function mountFixture(): Document {
   return document;
 }
 
-function assertion(overrides: Partial<FlowAssertion>): FlowAssertion {
-  return { label: "check", kind: "not-blank", ...overrides };
+function assertion(overrides: Record<string, unknown>): FlowAssertion {
+  return { label: "check", kind: "not-blank", ...overrides } as FlowAssertion;
 }
 
 describe("resolveFlowTarget", () => {
@@ -83,6 +83,12 @@ describe("evaluateFlowAssertion", () => {
       label: "one row", kind: "count", selector: "[data-testid='expense-row']", expected: 1,
     }));
     expect(fail.passed).toBe(false);
+
+    const booleanExpected = evaluateFlowAssertion(document, assertion({
+      label: "boolean expected", kind: "count", selector: "[data-testid='expense-row']",
+      expected: true,
+    }));
+    expect(booleanExpected).toMatchObject({ actual: undefined, passed: false });
   });
 
   it("text-contains reads the matched element text", () => {
@@ -123,6 +129,10 @@ describe("evaluateFlowAssertion", () => {
     const pass = evaluateFlowAssertion(document, assertion({ label: "amount filled", selector: selected }));
     expect(pass).toMatchObject({ actual: "1200", passed: true });
 
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "string expected ignored", selector: selected, expected: "x",
+    }))).toMatchObject({ actual: "1200", passed: true });
+
     const expectsEmpty = evaluateFlowAssertion(document, assertion({
       label: "amount empty", selector: selected, expected: false,
     }));
@@ -136,6 +146,10 @@ describe("evaluateFlowAssertion", () => {
       label: "amount cleared", selector: selected, expected: false,
     }));
     expect(inverted).toMatchObject({ actual: "", passed: true });
+
+    expect(evaluateFlowAssertion(document, assertion({
+      label: "string expected ignored on empty", selector: selected, expected: "x",
+    }))).toMatchObject({ actual: "", passed: false });
   });
 
   it("not-blank reads the text of a non-input element and honours expected: false", () => {
@@ -276,6 +290,12 @@ describe("runFlowTest", () => {
     expect(await runFlowTest(criteria)).toEqual(expected);
 
     iframe.src = "about:blank";
+    expect(await runFlowTest(criteria)).toEqual(expected);
+
+    iframe.src = "about:blank#x";
+    expect(await runFlowTest(criteria)).toEqual(expected);
+
+    iframe.src = "javascript:void(0)";
     expect(await runFlowTest(criteria)).toEqual(expected);
   });
 

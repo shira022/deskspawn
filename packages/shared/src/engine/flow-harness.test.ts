@@ -165,7 +165,7 @@ describe("runFlowTestViaPostMessage", () => {
     const criteria: FlowTestInput = {
       steps: [{ action: "click", target: "#add" }],
       assertions: [
-        { label: "one row", kind: "count", selector: ".row", expected: true },
+        { label: "one row", kind: "count", selector: ".row", expected: true as unknown as number },
         { label: "field cleared", kind: "not-blank", selector: "#amount", expected: false },
       ],
     };
@@ -203,6 +203,34 @@ describe("runFlowTestViaPostMessage", () => {
       label: "field cleared", kind: "not-blank", expected: false, passed: true,
     });
     expect(result.results[1].actual).toBeUndefined();
+  });
+
+  it("drops a string expected on not-blank and a boolean expected on count in both directions", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+    const criteria: FlowTestInput = {
+      steps: [{ action: "click", target: "#add" }],
+      assertions: [
+        { label: "blank", kind: "not-blank", selector: "#amount", expected: "x" as unknown as boolean },
+        { label: "one row", kind: "count", selector: ".row", expected: true as unknown as number },
+      ],
+    };
+
+    const promise = runFlowTestViaPostMessage(iframe, criteria, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
+    const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
+    expect(request.assertions[0]).not.toHaveProperty("expected");
+    expect(request.assertions[1]).not.toHaveProperty("expected");
+
+    dispatchReply(iframe, request.id, PREVIEW_ORIGIN, {
+      results: [
+        { label: "blank", kind: "not-blank", expected: "x", actual: "", passed: true },
+        { label: "one row", kind: "count", expected: true, actual: 1, passed: true },
+      ],
+    });
+    const result = await promise;
+    expect(result.results[0].expected).toBeUndefined();
+    expect(result.results[1].expected).toBeUndefined();
   });
 
   it("passes a boolean expected through the request and reply sanitizers for not-blank", async () => {

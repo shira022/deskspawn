@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { z } from "zod";
 
 // ── Mock "ai" module ───────────────────────────────────────────────────────────
 // The real `tool()` returns a complex AI SDK type, but we only need the shape.
@@ -14,7 +15,7 @@ vi.mock("ai", () => ({
 
 // ── Imports (after vi.mock) ────────────────────────────────────────────────────
 
-import { tools, readFileTool, listFilesTool, applyArtifactTool, getErrorsTool, takeScreenshotTool, runFlowTestTool } from "./tools";
+import { tools, readFileTool, listFilesTool, applyArtifactTool, getErrorsTool, takeScreenshotTool, runFlowTestTool, FlowTestInputSchema } from "./tools";
 
 // Helper: access parameters regardless of TS types (mock returns different shape)
 function params(t: any) {
@@ -298,6 +299,35 @@ describe("tools", () => {
       expect(result.success).toBe(false);
       if (!result.success) {
         expect(result.error.issues[0].path).toEqual(["assertions", 0, "expected"]);
+      }
+    });
+
+    it("rejects a non-boolean expected on not-blank assertions", () => {
+      for (const expected of ["x", 1]) {
+        const result = params(runFlowTestTool).safeParse({
+          ...validInput,
+          assertions: [{ label: "amount cleared", kind: "not-blank", selector: "input[name='amount']", expected }],
+        });
+        expect(result.success).toBe(false);
+      }
+    });
+
+    it("converts to draft-7 JSON Schema with boolean expected only on the not-blank branch", () => {
+      const schema = z.toJSONSchema(FlowTestInputSchema, {
+        target: 'draft-7',
+        io: 'input',
+        reused: 'inline',
+      });
+      expect(schema).toBeDefined();
+      const branches = (schema as any).properties.assertions.items.oneOf as Array<{
+        properties: { kind: { const: string }; expected?: { type: string | string[] } };
+      }>;
+      expect(branches).toHaveLength(4);
+      const notBlank = branches.find((b) => b.properties.kind.const === 'not-blank');
+      expect(notBlank?.properties.expected?.type).toBe('boolean');
+      for (const branch of branches.filter((b) => b.properties.kind.const !== 'not-blank')) {
+        expect(branch.properties.expected?.type).toEqual(expect.arrayContaining(['string', 'number']));
+        expect(branch.properties.expected?.type).not.toContain('boolean');
       }
     });
   });

@@ -118,8 +118,8 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
     if (!isValidString(a.label)) return false;
     if (a.selector !== undefined && !isValidString(a.selector)) return false;
     if (a.expected !== undefined) {
-      if (typeof a.expected === 'boolean') {
-        if (a.kind !== 'not-blank') return false;
+      if (a.kind === 'not-blank') {
+        if (typeof a.expected !== 'boolean') return false;
       } else if (typeof a.expected === 'number') {
         if (!isFinite(a.expected)) return false;
       } else if (!isValidString(a.expected)) {
@@ -183,12 +183,12 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
     var base = { label: a.label, kind: a.kind, expected: a.expected };
     switch (a.kind) {
       case 'count': {
-        if (!a.selector) return assertionResult(base, undefined, false);
+        if (!a.selector || typeof a.expected === 'boolean') return assertionResult(base, undefined, false);
         var actual = safeQueryAll(doc, a.selector).length;
         return assertionResult(base, actual, actual === Number(a.expected));
       }
       case 'text-contains': {
-        if (!a.selector || a.expected === undefined || a.expected === null) {
+        if (!a.selector || a.expected === undefined || a.expected === null || typeof a.expected === 'boolean') {
           return assertionResult(base, undefined, false);
         }
         var el = safeQuery(doc, a.selector);
@@ -196,7 +196,7 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
         return assertionResult(base, text, text.indexOf(String(a.expected)) !== -1);
       }
       case 'sum': {
-        if (!a.selector) return assertionResult(base, undefined, false);
+        if (!a.selector || typeof a.expected === 'boolean') return assertionResult(base, undefined, false);
         var total = 0;
         var els = safeQueryAll(doc, a.selector);
         for (var i = 0; i < els.length; i++) {

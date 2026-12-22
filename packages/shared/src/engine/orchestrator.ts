@@ -337,13 +337,16 @@ export function extractAcceptance(plan: Record<string, unknown> | null): FlowTes
     if (!isRecord(raw)) return null;
     if (typeof raw.label !== 'string' || !raw.label) return null;
     if (!FLOW_KINDS.includes(raw.kind as FlowAssertion['kind'])) return null;
-    const assertion: FlowAssertion = { label: raw.label, kind: raw.kind as FlowAssertion['kind'] };
-    if (typeof raw.selector === 'string') assertion.selector = raw.selector;
-    if (
-      typeof raw.expected === 'string' ||
-      typeof raw.expected === 'number' ||
-      (assertion.kind === 'not-blank' && typeof raw.expected === 'boolean')
-    ) {
+    const kind = raw.kind as FlowAssertion['kind'];
+    const base = { label: raw.label, ...(typeof raw.selector === 'string' ? { selector: raw.selector } : {}) };
+    if (kind === 'not-blank') {
+      const assertion: FlowAssertion = { ...base, kind };
+      if (typeof raw.expected === 'boolean') assertion.expected = raw.expected;
+      assertions.push(assertion);
+      continue;
+    }
+    const assertion: FlowAssertion = { ...base, kind };
+    if (typeof raw.expected === 'string' || typeof raw.expected === 'number') {
       assertion.expected = raw.expected;
     }
     assertions.push(assertion);

@@ -1520,6 +1520,18 @@ describe("extractAcceptance", () => {
     });
   });
 
+  it("drops a string expected on not-blank without rejecting the acceptance block", () => {
+    expect(extractAcceptance({
+      acceptance: {
+        ...valid,
+        assertions: [{ label: "amount empty", kind: "not-blank", selector: "input[name='amount']", expected: "x" }],
+      },
+    })).toEqual({
+      ...valid,
+      assertions: [{ label: "amount empty", kind: "not-blank", selector: "input[name='amount']" }],
+    });
+  });
+
   it("rejects acceptance that exceeds the tool schema step or assertion bounds", () => {
     const manySteps = Array.from({ length: 11 }, (_, i) => ({
       action: "click", target: `button[data-i='${i}']`,
