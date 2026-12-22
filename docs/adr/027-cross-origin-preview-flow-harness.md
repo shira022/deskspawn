@@ -45,20 +45,34 @@ Candidates that were rejected:
    captured console errors appended to the notes. Payloads over 10 steps or 10 assertions are rejected.
 3. **Transport is `postMessage` with origin and source pinning.** The shell sends
    `{ source: 'deskspawn-shell', type: 'flow-request', id, steps, assertions }` to the iframe window with
-   `targetOrigin` set to the origin of the iframe's `src` (never `'*'`). It accepts a reply only when
-   `event.source` is the iframe window, `event.origin` matches that origin, the payload is
-   `{ source: 'deskspawn-flow-harness', type: 'flow-result' }` with the same id, and the booleans and
-   arrays have the expected shapes (strings clamped to 500 characters). The harness only accepts messages
-   whose `event.source` is its parent, replies with `targetOrigin` set to the requester's `event.origin`,
-   and ignores request ids it has already accepted or is still running, so the shell's retry cannot execute
-   the same flow twice.
+   `targetOrigin` set to the origin of the iframe's `src` (never `'*'`), with every string field clamped to
+   500 characters. It accepts a reply only when `event.source` is the iframe window, `event.origin` matches
+   that origin, the payload is `{ source: 'deskspawn-flow-harness', type: 'flow-result' }` with the same id,
+   and the booleans and arrays have the expected shapes (strings clamped to 500 characters). While the
+   preview is still loading the shell re-sends the request every 400ms until the 15s timeout.
+   The harness accepts a request only from its parent AND only when `event.origin` is one of the shell
+   origins the sidecar already allowlists for CORS (`tauri://localhost`, `http(s)://tauri.localhost`, and
+   the desktop dev origins on ports 5173/5178 — one constant shared with `ALLOWED_ORIGINS` in `server.ts`).
+   It replies with `targetOrigin` set to that `event.origin` — there is no `'*'` fallback, an unlisted origin
+   gets no reply. It validates every step and assertion's types and lengths before accepting, ignores request
+   ids it has already accepted (kept in memory and in `sessionStorage`, so a preview reload cannot re-run
+   them), and answers a request that arrives while another is running with `notes: ['flow harness busy']`.
+   The harness also installs its own console/error capture into `window.__deskspawn_errors` when the shared
+   `detectIframeErrors()` could not (it bails out on a cross-origin iframe), so notes carry console errors.
+   The shell serializes its own bridge calls so two flows never overlap.
 4. **Same-origin stays on the direct path.** `runFlowTest()` keeps reading the iframe directly when
-   `iframe.src` shares the shell origin; it switches to the bridge when the origin differs or the
-   `contentDocument` access fails, so the web build is unchanged.
-5. **Failure is honest.** No harness reply within 15 seconds (3 sends) yields
+   `iframe.src` shares the shell origin; it switches to the bridge only on the desktop build AND when the
+   origin differs or the `contentDocument` access fails, so the web build is unchanged.
+5. **Failure is honest.** No harness reply within 15 seconds yields
    `{ ran: false, notes: ['preview flow harness did not respond'] }`; a missing or non-HTTP iframe src
    yields the existing `preview iframe not available` shape. Either way the gate stays `not-run` and the
-   pipeline summary keeps reporting that runtime behaviour was not verified.
+   pipeline summary keeps reporting that runtime behaviour was not verified. The config patch is
+   re-applied on `/api/preview/sync` as well as at dev-server start, so a coder rewrite of `vite.config.ts`
+   is re-patched before the reload.
+6. **The gate trusts the page under test.** Model-authored code runs in the same document as the harness,
+   so it can observe a request and post a forged `flow-result` itself. This cannot be prevented in-page;
+   the flow gate is an honest signal for cooperative generated apps, not a defence against adversarial
+   generated code. ADR-023's rule that model output never becomes executed test code still holds.
 
 ## Consequences
 
@@ -68,11 +82,11 @@ by unit tests, so the cross-origin path is testable without a Windows build.
 
 Worsens: the harness duplicates roughly 150 lines of DOM-walking semantics that also exist in the shared
 engine, because the sidecar's TypeScript project cannot import the shared package (separate `rootDir`, no
-DOM lib). The two copies are pinned by mirrored tests; any change to target resolution or assertion
-semantics must be applied to both `packages/shared/src/engine/tool-executors.ts` and
-`apps/desktop/sidecar/src/flow-harness.ts`. The generated app gains one infrastructure file at its root.
-Any page that can frame the preview dev server can send a flow request (it is a localhost dev server and
-the reply only goes back to the requester), which is accepted as a dev-time surface.
+DOM lib). The two copies are pinned by mirrored tests and a protocol-constant contract test; any change to
+target resolution or assertion semantics must be applied to both `packages/shared/src/engine/tool-executors.ts`
+and `apps/desktop/sidecar/src/flow-harness.ts`. The generated app gains one infrastructure file at its root.
+A frame parent with an allowlisted shell origin can still drive the harness, and the page under test can
+forge a result (see decision 6); both are accepted as dev-time surfaces for cooperative apps.
 
 Out of scope: screenshots across the cross-origin iframe (`html2canvas` cannot read it) and the unmounted
 iframe cascade tracked in #280.

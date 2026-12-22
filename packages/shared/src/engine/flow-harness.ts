@@ -35,6 +35,7 @@ const FLOW_KINDS: readonly FlowAssertionResult['kind'][] = [
 ];
 
 let flowRequestSeq = 0;
+let flowRequestChain: Promise<unknown> = Promise.resolve();
 
 function clampString(value: unknown): string {
   return typeof value === 'string' ? value.slice(0, FLOW_MAX_STRING_LENGTH) : '';
@@ -70,6 +71,30 @@ function sanitizeResults(raw: unknown): FlowAssertionResult[] {
   return results;
 }
 
+function sanitizeSteps(steps: FlowStep[]): FlowStep[] {
+  return steps.map((step) => {
+    const clean: FlowStep = {
+      action: step.action,
+      target: clampString(step.target),
+    };
+    if (step.value !== undefined) clean.value = clampString(step.value);
+    return clean;
+  });
+}
+
+function sanitizeAssertions(assertions: FlowAssertion[]): FlowAssertion[] {
+  return assertions.map((assertion) => {
+    const clean: FlowAssertion = {
+      label: clampString(assertion.label),
+      kind: assertion.kind,
+    };
+    if (assertion.selector !== undefined) clean.selector = clampString(assertion.selector);
+    const expected = sanitizeScalar(assertion.expected);
+    if (expected !== undefined) clean.expected = expected;
+    return clean;
+  });
+}
+
 export interface FlowPostMessageRequest {
   source: typeof FLOW_HARNESS_ORIGIN_SOURCE;
   type: typeof FLOW_HARNESS_REQUEST_TYPE;
@@ -84,7 +109,7 @@ export interface FlowPostMessageResult extends FlowTestResult {
   id: string;
 }
 
-export async function runFlowTestViaPostMessage(
+async function executeFlowRequest(
   iframe: HTMLIFrameElement,
   input: FlowTestInput,
   opts?: { timeoutMs?: number; retryMs?: number },
@@ -123,17 +148,20 @@ export async function runFlowTestViaPostMessage(
     source: FLOW_HARNESS_ORIGIN_SOURCE,
     type: FLOW_HARNESS_REQUEST_TYPE,
     id,
-    steps: input.steps,
-    assertions: input.assertions,
+    steps: sanitizeSteps(input.steps),
+    assertions: sanitizeAssertions(input.assertions),
   };
 
   return new Promise<FlowTestResult>((resolve) => {
     let settled = false;
-    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const timers: Array<{ interval: boolean; handle: ReturnType<typeof setTimeout> }> = [];
 
     const cleanup = () => {
       window.removeEventListener('message', onMessage);
-      for (const timer of timers) clearTimeout(timer);
+      for (const timer of timers) {
+        if (timer.interval) clearInterval(timer.handle);
+        else clearTimeout(timer.handle);
+      }
     };
 
     const finish = (result: FlowTestResult) => {
@@ -184,18 +212,28 @@ export async function runFlowTestViaPostMessage(
     };
 
     send();
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const at = attempt * retryMs;
-      if (at < timeoutMs) timers.push(setTimeout(send, at));
-    }
-    timers.push(setTimeout(() => {
-      finish({
-        ran: false,
-        passed: false,
-        results: [],
-        failures: [],
-        notes: [FLOW_HARNESS_NO_RESPONSE_NOTE],
-      });
-    }, timeoutMs));
+    timers.push({ interval: true, handle: setInterval(send, retryMs) });
+    timers.push({
+      interval: false,
+      handle: setTimeout(() => {
+        finish({
+          ran: false,
+          passed: false,
+          results: [],
+          failures: [],
+          notes: [FLOW_HARNESS_NO_RESPONSE_NOTE],
+        });
+      }, timeoutMs),
+    });
   });
+}
+
+export function runFlowTestViaPostMessage(
+  iframe: HTMLIFrameElement,
+  input: FlowTestInput,
+  opts?: { timeoutMs?: number; retryMs?: number },
+): Promise<FlowTestResult> {
+  const task = flowRequestChain.then(() => executeFlowRequest(iframe, input, opts));
+  flowRequestChain = task.then(() => undefined, () => undefined);
+  return task;
 }

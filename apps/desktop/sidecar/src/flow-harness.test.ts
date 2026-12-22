@@ -2,9 +2,14 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "fs";
 import path from "path";
 import { pathToFileURL } from "url";
-import { FLOW_HARNESS_SCRIPT, patchViteConfigForFlowHarness } from "./flow-harness.js";
+import {
+  FLOW_HARNESS_ALLOWED_ORIGINS,
+  FLOW_HARNESS_SCRIPT,
+  patchViteConfigForFlowHarness,
+} from "./flow-harness.js";
 
 const createdDirs: string[] = [];
+const ALLOWED_ORIGIN = "http://tauri.localhost";
 
 function makeProjectDir(): string {
   const dir = fs.mkdtempSync(path.join(process.cwd(), ".flow-harness-test-"));
@@ -61,21 +66,56 @@ describe("patchViteConfigForFlowHarness", () => {
     expect(fs.readFileSync(config, "utf-8")).toBe(patched);
   });
 
-  it("returns false without touching anything when vite.config.ts or the anchor is absent", () => {
+  it("requires both the import line and the plugin call to consider a config patched", () => {
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    fs.writeFileSync(
+      config,
+      "// deskspawn-flow-harness\nimport flowHarnessPlugin from './deskspawn-flow-harness.plugin.mjs';\nexport default { plugins: [] };\n",
+      "utf-8",
+    );
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(true);
+    const patched = fs.readFileSync(config, "utf-8");
+    expect(patched.match(/import flowHarnessPlugin/g)).toHaveLength(1);
+    expect(patched).toContain("plugins: [flowHarnessPlugin(), ");
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+  });
+
+  it("returns false without writing the plugin file when vite.config.ts or the anchor is absent", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = makeProjectDir();
     expect(patchViteConfigForFlowHarness(dir)).toBe(false);
     expect(warn).toHaveBeenCalled();
+    expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
 
     const config = path.join(dir, "vite.config.ts");
     fs.writeFileSync(config, "export default {};\n", "utf-8");
     expect(patchViteConfigForFlowHarness(dir)).toBe(false);
     expect(fs.readFileSync(config, "utf-8")).toBe("export default {};\n");
+    expect(fs.existsSync(path.join(dir, "deskspawn-flow-harness.plugin.mjs"))).toBe(false);
+  });
+
+  it("refuses to overwrite a symlinked plugin file", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = makeProjectDir();
+    const config = path.join(dir, "vite.config.ts");
+    const original = "export default { plugins: [] };\n";
+    fs.writeFileSync(config, original, "utf-8");
+    const pluginPath = path.join(dir, "deskspawn-flow-harness.plugin.mjs");
+    const targetPath = path.join(dir, "elsewhere.mjs");
+    fs.writeFileSync(targetPath, "export default {};\n", "utf-8");
+    fs.symlinkSync(targetPath, pluginPath);
+
+    expect(patchViteConfigForFlowHarness(dir)).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    expect(fs.readFileSync(config, "utf-8")).toBe(original);
+    expect(fs.readFileSync(targetPath, "utf-8")).toBe("export default {};\n");
   });
 });
 
 describe("generated Vite plugin", () => {
-  it("injects the harness script before </body> and serves it from middleware", async () => {
+  it("injects a classic head-prepend script tag and serves it from middleware", async () => {
     const dir = makeProjectDir();
     fs.writeFileSync(path.join(dir, "vite.config.ts"), "export default { plugins: [] };\n", "utf-8");
     expect(patchViteConfigForFlowHarness(dir)).toBe(true);
@@ -85,7 +125,7 @@ describe("generated Vite plugin", () => {
       default: () => {
         name: string;
         apply: string;
-        transformIndexHtml: (html: string) => string;
+        transformIndexHtml: (html: string) => { html: string; tags: unknown[] };
         configureServer: (server: { middlewares: { use: (fn: (req: unknown, res: unknown, next: () => void) => void) => void } }) => void;
       };
     };
@@ -93,12 +133,13 @@ describe("generated Vite plugin", () => {
     expect(plugin.name).toBe("deskspawn-flow-harness");
     expect(plugin.apply).toBe("serve");
 
-    const html = "<html><body><div id=\"root\"></div></body></html>";
+    const html = "<html><head></head><body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body></html>";
     const transformed = plugin.transformIndexHtml(html);
-    expect(transformed).toBe(
-      "<html><body><div id=\"root\"></div><script type=\"module\" src=\"/__deskspawn/flow-harness.js\"></script>\n</body></html>",
-    );
-    expect(plugin.transformIndexHtml(transformed)).toBe(transformed);
+    expect(transformed).toEqual({
+      html,
+      tags: [{ tag: "script", attrs: { src: "/__deskspawn/flow-harness.js" }, injectTo: "head-prepend" }],
+    });
+    expect(plugin.transformIndexHtml('<html><head><script src="/__deskspawn/flow-harness.js"></script></head></html>').tags).toEqual([]);
 
     let middleware: ((req: unknown, res: unknown, next: () => void) => void) | undefined;
     plugin.configureServer({ middlewares: { use: (fn) => { middleware = fn; } } });
@@ -136,7 +177,7 @@ interface FakeElement {
 
 function fakeElement(
   tagName: string,
-  opts: { text?: string; attrs?: Record<string, string>; value?: string } = {},
+  opts: { text?: string; attrs?: Record<string, string>; value?: string; getAttribute?: (name: string) => string | null } = {},
 ): FakeElement {
   const listeners: Record<string, Array<() => void>> = {};
   const el: FakeElement = {
@@ -153,7 +194,7 @@ function fakeElement(
     addEventListener: (type, fn) => {
       (listeners[type] ??= []).push(fn);
     },
-    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(el.attrs, name) ? el.attrs[name] : null),
+    getAttribute: opts.getAttribute ?? ((name) => (Object.prototype.hasOwnProperty.call(el.attrs, name) ? el.attrs[name] : null)),
   };
   if (tagName.toLowerCase() === "input") {
     Object.defineProperty(el, "value", {
@@ -182,15 +223,33 @@ function matchesOne(el: FakeElement, selector: string): boolean {
   return el.tagName.toLowerCase() === sel.toLowerCase();
 }
 
-function createHarness(elements: FakeElement[]) {
+interface FakeStorage {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+}
+
+function makeStorage(): FakeStorage {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => { data.set(key, value); },
+  };
+}
+
+function createHarness(
+  elements: FakeElement[],
+  opts: { sessionStorage?: FakeStorage; preseedErrors?: string[] } = {},
+) {
   const doc = {
     body: { innerText: undefined, textContent: elements.map((e) => e.textContent).join(" ") },
     querySelector: (selector: string) => elements.find((e) => selector.split(",").some((s) => matchesOne(e, s))) ?? null,
     querySelectorAll: (selector: string) => elements.filter((e) => selector.split(",").some((s) => matchesOne(e, s))),
   };
-  const handlers: Array<(event: unknown) => void> = [];
+  const handlers: Record<string, Array<(event: unknown) => void>> = {};
   const replies: Array<Record<string, unknown>> = [];
   const replyTargets: string[] = [];
+  const consoleErrors: string[] = [];
+  const consoleWarns: string[] = [];
   class FakeEvent {
     type: string;
     constructor(type: string, _init?: unknown) { this.type = type; }
@@ -209,7 +268,7 @@ function createHarness(elements: FakeElement[]) {
       },
     },
     addEventListener: (type: string, fn: (event: unknown) => void) => {
-      if (type === "message") handlers.push(fn);
+      (handlers[type] ??= []).push(fn);
     },
     Event: FakeEvent,
     MouseEvent: FakeEvent,
@@ -217,16 +276,30 @@ function createHarness(elements: FakeElement[]) {
     HTMLTextAreaElement: FakeInput,
     HTMLSelectElement: FakeInput,
     requestAnimationFrame: (cb: () => void) => { setTimeout(cb, 0); },
-    __deskspawn_errors: [] as string[],
+    sessionStorage: opts.sessionStorage ?? makeStorage(),
+    console: {
+      error: (...args: unknown[]) => { consoleErrors.push(args.map(String).join(" ")); },
+      warn: (...args: unknown[]) => { consoleWarns.push(args.map(String).join(" ")); },
+    },
     __deskspawnFlowHarnessInstalled: false as boolean,
+  } as unknown as Record<string, unknown> & {
+    __deskspawn_errors?: string[];
+    __deskspawnFlowHarnessInstalled: boolean;
+    console: { error: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
+    sessionStorage?: FakeStorage;
+    addEventListener: (type: string, fn: (event: unknown) => void) => void;
   };
+  if (opts.preseedErrors !== undefined) win.__deskspawn_errors = opts.preseedErrors;
   new Function("window", "document", FLOW_HARNESS_SCRIPT)(win, doc);
   return {
     win,
+    doc,
     replies,
     replyTargets,
-    emit: (data: unknown, source: unknown = win.parent, origin?: string) => {
-      for (const fn of handlers) fn({ data, source, origin });
+    consoleErrors,
+    consoleWarns,
+    emit: (data: unknown, source: unknown = win.parent, origin: string = ALLOWED_ORIGIN) => {
+      for (const fn of handlers.message ?? []) fn({ data, source, origin });
     },
   };
 }
@@ -247,6 +320,14 @@ async function waitForReply(
 describe("FLOW_HARNESS_SCRIPT", () => {
   const step = { action: "click", target: "text=Save entry" };
   const assertion = { label: "one row", kind: "count", selector: "[data-testid='row']", expected: 1 };
+  const req = (id: string, overrides: Record<string, unknown> = {}) => ({
+    source: "deskspawn-shell",
+    type: "flow-request",
+    id,
+    steps: [step],
+    assertions: [],
+    ...overrides,
+  });
 
   it("installs only once and ignores requests from a non-parent source", async () => {
     const addSpy = vi.fn();
@@ -267,14 +348,41 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     expect(h.replies).toHaveLength(0);
   });
 
-  it("rejects payloads over the 10 step or 10 assertion cap", async () => {
-    const h = createHarness([fakeElement("button", { text: "Save entry" })]);
-    const many = (n: number) => Array.from({ length: n }, () => step);
+  it("rejects origins outside the allowlist and replies only to the allowed origin", async () => {
+    const h = createHarness([]);
+    expect(FLOW_HARNESS_ALLOWED_ORIGINS).toContain(ALLOWED_ORIGIN);
 
-    h.emit({ source: "deskspawn-shell", type: "flow-request", id: "too-many-steps", steps: many(11), assertions: [assertion] });
-    h.emit({ source: "deskspawn-shell", type: "flow-request", id: "too-many-assertions", steps: [step], assertions: many(11) });
+    h.emit(req("allowed"), h.win.parent, ALLOWED_ORIGIN);
+    const reply = await waitForReply(h.replies, 1);
+    expect(reply).toMatchObject({ id: "allowed", ran: true });
+    expect(h.replyTargets[0]).toBe(ALLOWED_ORIGIN);
+
+    h.emit(req("evil"), h.win.parent, "https://evil.example");
+    h.emit(req("null"), h.win.parent, "null");
+    h.emit(req("missing"), h.win.parent, "");
+    h.emit(req("http-other"), h.win.parent, "http://localhost:5174");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(h.replies).toHaveLength(1);
+    expect(h.replyTargets).toEqual([ALLOWED_ORIGIN]);
+  });
+
+  it("rejects payloads over the 10 step or 10 assertion cap or over 500 chars", async () => {
+    const h = createHarness([fakeElement("button", { text: "Save entry" })]);
+    const many = (n: number, item: unknown) => Array.from({ length: n }, () => item);
+
+    h.emit(req("too-many-steps", { steps: many(11, step) }));
+    h.emit(req("too-many-assertions", { assertions: many(11, assertion) }));
+    h.emit(req("long-target", { steps: [{ action: "click", target: "a".repeat(501) }] }));
+    h.emit(req("long-label", { assertions: [{ label: "l".repeat(501), kind: "not-blank" }] }));
+    h.emit(req("non-string-expected", { assertions: [{ label: "bad", kind: "count", selector: "#x", expected: null }] }));
+    h.emit(req("non-object-step", { steps: [null] }));
+    h.emit(req("non-object-assertion", { assertions: ["bad"] }));
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(h.replies).toHaveLength(0);
+
+    h.emit(req("valid-after-rejections"));
+    const reply = await waitForReply(h.replies, 1);
+    expect(reply).toMatchObject({ id: "valid-after-rejections", ran: true });
   });
 
   it("executes steps and count/not-blank assertions and replies with the same id", async () => {
@@ -285,7 +393,7 @@ describe("FLOW_HARNESS_SCRIPT", () => {
       button,
       fakeElement("li", { text: "1,200 USD", attrs: { "data-testid": "row" } }),
     ]);
-    h.win.__deskspawn_errors.push("console noise");
+    h.win.__deskspawn_errors!.push("console noise");
 
     h.emit({
       source: "deskspawn-shell",
@@ -313,6 +421,32 @@ describe("FLOW_HARNESS_SCRIPT", () => {
       { label: "one row", kind: "count", expected: 1, actual: 1, passed: true },
       { label: "page not blank", kind: "not-blank", expected: undefined, actual: "Save entry 1,200 USD", passed: true },
     ]);
+    expect(h.replyTargets[0]).toBe(ALLOWED_ORIGIN);
+  });
+
+  it("installs console/error capture when __deskspawn_errors is absent", async () => {
+    const button = fakeElement("button", { text: "Save entry" });
+    button.addEventListener("click", () => { h.win.console.error("click exploded", new Error("detail")); });
+    const h = createHarness([button]);
+    expect(h.win.__deskspawn_errors).toEqual([]);
+
+    h.emit(req("console-capture", { assertions: [{ label: "not blank", kind: "not-blank" }] }));
+    const reply = await waitForReply(h.replies);
+    expect(reply.notes).toContain("click exploded detail");
+    expect(h.consoleErrors).toHaveLength(1);
+
+    for (let i = 0; i < 60; i++) h.win.console.warn(`warn-${i}`);
+    expect(h.win.__deskspawn_errors).toHaveLength(50);
+    expect(h.win.__deskspawn_errors![0]).toBe("warn-10");
+  });
+
+  it("preserves a pre-existing __deskspawn_errors array without re-installing hooks", () => {
+    const preseeded = ["seeded"];
+    const h = createHarness([], { preseedErrors: preseeded });
+    expect(h.win.__deskspawn_errors).toBe(preseeded);
+    h.win.console.error("after install");
+    expect(h.consoleErrors).toEqual(["after install"]);
+    expect(preseeded).toEqual(["seeded"]);
   });
 
   it("sets input values via the native setter and notes missing targets", async () => {
@@ -340,80 +474,231 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     expect(reply.notes).toContain("flow target not found: text=");
   });
 
-  it("ignores duplicate request ids and drops requests while another is running", async () => {
+  it("replies with a busy note to a concurrent request instead of dropping it", async () => {
     const button = fakeElement("button", { text: "Save entry" });
     let clicks = 0;
     button.addEventListener("click", () => { clicks++; });
     const h = createHarness([button]);
-    const req = (id: string) => ({
-      source: "deskspawn-shell",
-      type: "flow-request",
-      id,
-      steps: [step],
-      assertions: [],
-    });
 
     h.emit(req("dup"));
     h.emit(req("dup"));
     h.emit(req("other"));
 
-    const reply = await waitForReply(h.replies);
-    expect(reply).toMatchObject({ id: "dup", ran: true, passed: true });
+    const busyDup = await waitForReply(h.replies, 1);
+    const busyOther = await waitForReply(h.replies, 2);
+    for (const busy of [busyDup, busyOther]) {
+      expect(busy).toMatchObject({
+        source: "deskspawn-flow-harness",
+        type: "flow-result",
+        ran: false,
+        passed: false,
+        results: [],
+        failures: [],
+        notes: ["flow harness busy"],
+      });
+    }
+    expect(busyDup.id).toBe("dup");
+    expect(busyOther.id).toBe("other");
+    expect(h.replyTargets[0]).toBe(ALLOWED_ORIGIN);
+    expect(h.replyTargets[1]).toBe(ALLOWED_ORIGIN);
+    const first = await waitForReply(h.replies, 3);
+    expect(first).toMatchObject({ id: "dup", ran: true, passed: true });
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(clicks).toBe(1);
-    expect(h.replies).toHaveLength(1);
+    expect(h.replies).toHaveLength(3);
 
     h.emit(req("other"));
-    const second = await waitForReply(h.replies, 2);
+    const second = await waitForReply(h.replies, 4);
     expect(second).toMatchObject({ id: "other", ran: true });
+    expect(clicks).toBe(2);
+  });
+
+  it("suppresses duplicate ids across a preview reload via sessionStorage", async () => {
+    const storage = makeStorage();
+    const button = fakeElement("button", { text: "Save entry" });
+    let clicks = 0;
+    button.addEventListener("click", () => { clicks++; });
+    const first = createHarness([button], { sessionStorage: storage });
+
+    first.emit(req("reload-id"));
+    const reply = await waitForReply(first.replies, 1);
+    expect(reply).toMatchObject({ id: "reload-id", ran: true });
+    expect(clicks).toBe(1);
+
+    const reloaded = createHarness([button], { sessionStorage: storage });
+    reloaded.emit(req("reload-id"));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(reloaded.replies).toHaveLength(0);
+    expect(clicks).toBe(1);
+
+    reloaded.emit(req("fresh-id"));
+    expect(await waitForReply(reloaded.replies, 1)).toMatchObject({ id: "fresh-id", ran: true });
     expect(clicks).toBe(2);
   });
 
   it("caps the processed id set so the oldest id can be reused", async () => {
     const h = createHarness([]);
-    const req = (id: string) => ({
-      source: "deskspawn-shell",
-      type: "flow-request",
-      id,
-      steps: [],
-      assertions: [],
-    });
-
     for (let i = 0; i < 21; i++) {
-      h.emit(req(`id-${i}`));
+      h.emit(req(`id-${i}`, { steps: [], assertions: [] }));
       await waitForReply(h.replies, i + 1);
     }
     expect(h.replies).toHaveLength(21);
 
-    h.emit(req("id-0"));
+    h.emit(req("id-0", { steps: [], assertions: [] }));
     const reply = await waitForReply(h.replies, 22);
     expect(reply).toMatchObject({ id: "id-0", ran: true });
   });
 
-  it("replies to a non-empty http(s) event origin and falls back to '*' otherwise", async () => {
-    const h = createHarness([]);
-    const req = (id: string) => ({
-      source: "deskspawn-shell",
-      type: "flow-request",
-      id,
-      steps: [],
-      assertions: [],
+  it("still replies when an assertion throws", async () => {
+    const broken = fakeElement("li", {
+      attrs: { "data-testid": "broken" },
+      getAttribute: () => { throw new Error("boom getter"); },
     });
+    const h = createHarness([broken]);
 
-    h.emit(req("http-origin"), h.win.parent, "http://localhost:5173");
-    await waitForReply(h.replies, 1);
-    expect(h.replyTargets[0]).toBe("http://localhost:5173");
+    h.emit(req("throwing-assertion", {
+      assertions: [{ label: "sum broken", kind: "sum", selector: "[data-testid='broken']", expected: 10 }],
+    }));
+    const reply = await waitForReply(h.replies);
+    expect(reply).toMatchObject({ id: "throwing-assertion", ran: true, passed: false, failures: ["sum broken"] });
+    expect(reply.results).toEqual([
+      { label: "sum broken", kind: "sum", expected: 10, actual: undefined, passed: false },
+    ]);
+    expect(reply.notes).toContain("assertion failed: boom getter");
+  });
 
-    h.emit(req("https-origin"), h.win.parent, "https://preview.example");
-    await waitForReply(h.replies, 2);
-    expect(h.replyTargets[1]).toBe("https://preview.example");
+  it("mirrors sum semantics with data-value, thousands separators and failure", async () => {
+    const h = createHarness([
+      fakeElement("li", { attrs: { "data-value": "10.5" }, text: "ignored" }),
+      fakeElement("li", { attrs: { "data-value": "20.25" }, text: "ignored" }),
+      fakeElement("span", { text: "1,200 USD", attrs: { "data-testid": "amount" } }),
+      fakeElement("li", { text: "1,200 USD", attrs: { "data-testid": "total" } }),
+    ]);
 
-    h.emit(req("null-origin"), h.win.parent, "null");
-    await waitForReply(h.replies, 3);
-    expect(h.replyTargets[2]).toBe("*");
+    h.emit(req("sum-data-value", {
+      assertions: [{ label: "sum data-value", kind: "sum", selector: "[data-value]", expected: 30.75 }],
+    }));
+    const first = await waitForReply(h.replies, 1);
+    expect(first).toMatchObject({ passed: true, failures: [] });
+    expect(first.results).toEqual([
+      { label: "sum data-value", kind: "sum", expected: 30.75, actual: 30.75, passed: true },
+    ]);
 
-    h.emit(req("missing-origin"));
-    await waitForReply(h.replies, 4);
-    expect(h.replyTargets[3]).toBe("*");
+    h.emit(req("sum-separators", {
+      assertions: [{ label: "sum separators", kind: "sum", selector: "[data-testid='amount']", expected: 1200 }],
+    }));
+    const second = await waitForReply(h.replies, 2);
+    expect(second.results).toEqual([
+      { label: "sum separators", kind: "sum", expected: 1200, actual: 1200, passed: true },
+    ]);
+
+    h.emit(req("sum-fails", {
+      assertions: [{ label: "sum mismatch", kind: "sum", selector: "[data-testid='total']", expected: 999 }],
+    }));
+    const third = await waitForReply(h.replies, 3);
+    expect(third).toMatchObject({ passed: false, failures: ["sum mismatch"] });
+    expect(third.results).toEqual([
+      { label: "sum mismatch", kind: "sum", expected: 999, actual: 1200, passed: false },
+    ]);
+  });
+
+  it("mirrors text-contains passing and failing", async () => {
+    const h = createHarness([fakeElement("p", { text: "ready now", attrs: { id: "status" } })]);
+    h.emit(req("text-contains", {
+      assertions: [
+        { label: "contains ready", kind: "text-contains", selector: "#status", expected: "ready" },
+        { label: "contains absent", kind: "text-contains", selector: "#status", expected: "absent" },
+      ],
+    }));
+    const reply = await waitForReply(h.replies);
+    expect(reply).toMatchObject({ passed: false, failures: ["contains absent"] });
+    expect(reply.results).toEqual([
+      { label: "contains ready", kind: "text-contains", expected: "ready", actual: "ready now", passed: true },
+      { label: "contains absent", kind: "text-contains", expected: "absent", actual: "ready now", passed: false },
+    ]);
+  });
+
+  it("prefers exact text= matches and ignores an empty text= label", async () => {
+    const exact = fakeElement("button", { text: "Save" });
+    const partial = fakeElement("button", { text: "Save entry" });
+    const exactClicks = vi.fn();
+    const partialClicks = vi.fn();
+    exact.addEventListener("click", exactClicks);
+    partial.addEventListener("click", partialClicks);
+    const h = createHarness([partial, exact]);
+
+    h.emit(req("exact-text", { steps: [{ action: "click", target: "text=Save" }] }));
+    expect(await waitForReply(h.replies, 1)).toMatchObject({ id: "exact-text", ran: true });
+    expect(exactClicks).toHaveBeenCalledTimes(1);
+    expect(partialClicks).not.toHaveBeenCalled();
+
+    h.emit(req("empty-text", { steps: [{ action: "click", target: "text=" }] }));
+    const second = await waitForReply(h.replies, 2);
+    expect(second).toMatchObject({ id: "empty-text", ran: true });
+    expect(second.notes).toContain("flow target not found: text=");
+    expect(exactClicks).toHaveBeenCalledTimes(1);
+    expect(partialClicks).not.toHaveBeenCalled();
+  });
+
+  it("returns failed results for a missing selector or missing expected", async () => {
+    const h = createHarness([fakeElement("p", { text: "ready", attrs: { id: "status" } })]);
+    h.emit(req("missing-fields", {
+      assertions: [
+        { label: "missing selector", kind: "count" },
+        { label: "missing expected", kind: "text-contains", selector: "#status" },
+      ],
+    }));
+    const reply = await waitForReply(h.replies);
+    expect(reply).toMatchObject({
+      ran: true,
+      passed: false,
+      failures: ["missing selector", "missing expected"],
+    });
+    expect(reply.results).toEqual([
+      { label: "missing selector", kind: "count", expected: undefined, actual: undefined, passed: false },
+      { label: "missing expected", kind: "text-contains", expected: undefined, actual: undefined, passed: false },
+    ]);
+  });
+
+  it("retries assertions up to three evaluations", async () => {
+    const h = createHarness([]);
+    let queryCalls = 0;
+    h.doc.querySelectorAll = (selector: string) => {
+      if (selector !== "#row") return [];
+      queryCalls++;
+      return queryCalls >= 2 ? [fakeElement("li", { attrs: { id: "row" } })] : [];
+    };
+    h.emit(req("retry-pass", {
+      steps: [],
+      assertions: [{ label: "appears on second", kind: "count", selector: "#row", expected: 1 }],
+    }));
+    const first = await waitForReply(h.replies, 1);
+    expect(first).toMatchObject({ passed: true, failures: [] });
+    expect(queryCalls).toBe(2);
+
+    queryCalls = 0;
+    h.doc.querySelectorAll = (selector: string) => {
+      if (selector === "#row") queryCalls++;
+      return [];
+    };
+    h.emit(req("retry-fail", {
+      steps: [],
+      assertions: [{ label: "never appears", kind: "count", selector: "#row", expected: 1 }],
+    }));
+    const second = await waitForReply(h.replies, 2);
+    expect(second).toMatchObject({ passed: false, failures: ["never appears"] });
+    expect(queryCalls).toBe(3);
+  });
+
+  it("rejects a malformed assertion before rememberId and still answers a valid request", async () => {
+    const h = createHarness([]);
+    h.emit(req("malformed", { assertions: [{ label: "bad", kind: "unknown" }] }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(h.replies).toHaveLength(0);
+    expect(h.win.sessionStorage!.getItem("deskspawn-flow-harness-ids")).toBeNull();
+
+    h.emit(req("malformed", { assertions: [{ label: "not blank", kind: "not-blank" }] }));
+    const reply = await waitForReply(h.replies, 1);
+    expect(reply).toMatchObject({ id: "malformed", ran: true, passed: false });
   });
 });

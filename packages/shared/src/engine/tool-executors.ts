@@ -18,6 +18,7 @@ import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspaw
 import { isDesktopEnv } from "../lib/platform";
 import type { FlowAssertion, FlowTestInput } from "./tools";
 import {
+  FLOW_IFRAME_UNAVAILABLE_NOTE,
   runFlowTestViaPostMessage,
   type FlowAssertionResult,
   type FlowTestResult,
@@ -1021,18 +1022,23 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
     passed: false,
     results: [],
     failures: [],
-    notes: ['preview iframe not available'],
+    notes: [FLOW_IFRAME_UNAVAILABLE_NOTE],
   };
 
   const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
   if (!iframe) return unavailable;
 
-  try {
-    if (iframe.src && new URL(iframe.src).origin !== window.location.origin) {
-      return runFlowTestViaPostMessage(iframe, input);
+  const desktop = isDesktopEnv();
+  let sameOrigin = !iframe.src;
+  if (iframe.src) {
+    try {
+      sameOrigin = new URL(iframe.src).origin === window.location.origin;
+    } catch {
+      sameOrigin = false;
     }
-  } catch {
-    return runFlowTestViaPostMessage(iframe, input);
+  }
+  if (!sameOrigin) {
+    return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
   }
 
   let win: FlowWindow | null;
@@ -1041,9 +1047,9 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
     win = iframe.contentWindow as FlowWindow | null;
     doc = iframe.contentDocument ?? win?.document ?? null;
   } catch {
-    return runFlowTestViaPostMessage(iframe, input);
+    return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
   }
-  if (!win || !doc) return runFlowTestViaPostMessage(iframe, input);
+  if (!win || !doc) return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
 
   const notes: string[] = [];
   for (const step of input.steps) {

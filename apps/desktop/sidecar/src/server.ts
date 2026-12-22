@@ -20,7 +20,7 @@ import { createSerialQueue } from './install-queue.js';
 import { initMCPClients, closeMCPClients } from './mcp-client.js';
 import { findListeningPids, nextFallbackPort } from './port-utils.js';
 import { writeFileAtomic } from './atomic-write.js';
-import { patchViteConfigForFlowHarness } from './flow-harness.js';
+import { FLOW_HARNESS_ALLOWED_ORIGINS, patchViteConfigForFlowHarness } from './flow-harness.js';
 // preview import removed — no longer needed (no Tauri backend)
 
 // ── In-memory API key store (received from Rust backend, never from frontend) ─
@@ -499,15 +499,7 @@ if (!AUTH_TOKEN) {
 
 // CORS: DeskSpawn の WebView / 開発サーバー オリジンのみ許可。
 // 任意オリジン許可（cors() デフォルト）はブラウザタブ攻撃を許すため禁止。
-const ALLOWED_ORIGINS = [
-  'tauri://localhost',
-  'http://tauri.localhost',
-  'https://tauri.localhost',
-  'http://localhost:5173', // デスクトップ dev (tauri.conf.json devUrl)
-  'http://127.0.0.1:5173',
-  'http://localhost:5178', // Web 版 E2E dev サーバー
-  'http://127.0.0.1:5178',
-];
+const ALLOWED_ORIGINS: string[] = [...FLOW_HARNESS_ALLOWED_ORIGINS];
 app.use(cors({ origin: ALLOWED_ORIGINS }));
 
 // 認証ミドルウェア: X-DeskSpawn-Token ヘッダ必須（トークン設定時）。
@@ -2434,12 +2426,16 @@ app.post('/api/preview/sync', (req, res) => {
       res.status(400).json({ error: 'Invalid projectId', errorCode: 'INVALID_PROJECT_ID' });
       return;
     }
+    const dir = previewDir(projectId);
+    const reapplyFlowHarness = () => {
+      if (fs.existsSync(dir)) patchViteConfigForFlowHarness(dir);
+    };
     if (!files || typeof files !== 'object') {
       // デスクトップフロー: 実体を直接参照しているため同期不要。
+      reapplyFlowHarness();
       res.json({ synced: 0, desktopDirect: true });
       return;
     }
-    const dir = previewDir(projectId);
     const rootResolved = path.resolve(dir);
     for (const [rel, content] of Object.entries(files)) {
       const target = path.resolve(dir, rel);
@@ -2466,6 +2462,7 @@ app.post('/api/preview/sync', (req, res) => {
         return;
       }
     }
+    reapplyFlowHarness();
     res.json({ synced: Object.keys(files).length });
   } catch (e: any) {
     res.status(500).json({ error: e.message || String(e) });

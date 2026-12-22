@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 
 vi.mock("../lib/storage-opfs", () => ({
   readAppFile: vi.fn(),
@@ -24,7 +26,10 @@ import {
   FLOW_HARNESS_REQUEST_TYPE,
   FLOW_HARNESS_RESULT_SOURCE,
   FLOW_HARNESS_RESULT_TYPE,
+  FLOW_HARNESS_URL_PATH,
   FLOW_IFRAME_UNAVAILABLE_NOTE,
+  FLOW_MAX_STRING_LENGTH,
+  FLOW_STEP_LIMIT,
   runFlowTestViaPostMessage,
   type FlowPostMessageRequest,
 } from "./flow-harness";
@@ -70,12 +75,22 @@ function dispatchReply(
   }));
 }
 
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+function setDesktopEnv(value: boolean): void {
+  (window as unknown as { __DESKSPAWN_DESKTOP__?: boolean }).__DESKSPAWN_DESKTOP__ = value;
+}
+
 describe("runFlowTestViaPostMessage", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -84,6 +99,7 @@ describe("runFlowTestViaPostMessage", () => {
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
     expect(postSpy).toHaveBeenCalledTimes(1);
     const [request, targetOrigin] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
     expect(request).toMatchObject({
@@ -112,17 +128,48 @@ describe("runFlowTestViaPostMessage", () => {
     expect(postSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("clamps request strings and drops invalid expected values without mutating caller objects", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+    const longInput: FlowTestInput = {
+      steps: [{ action: "type", target: "t".repeat(600), value: "v".repeat(600) }],
+      assertions: [
+        { label: "l".repeat(600), kind: "count", selector: "s".repeat(600), expected: "e".repeat(600) },
+        { label: "bad expected", kind: "sum", selector: "#sum", expected: Number.POSITIVE_INFINITY },
+      ],
+    };
+
+    const promise = runFlowTestViaPostMessage(iframe, longInput, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
+    const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
+    expect(request.steps[0].target).toBe("t".repeat(FLOW_MAX_STRING_LENGTH));
+    expect(request.steps[0].value).toBe("v".repeat(FLOW_MAX_STRING_LENGTH));
+    expect(request.assertions[0].label).toBe("l".repeat(FLOW_MAX_STRING_LENGTH));
+    expect(request.assertions[0].selector).toBe("s".repeat(FLOW_MAX_STRING_LENGTH));
+    expect(request.assertions[0].expected).toBe("e".repeat(FLOW_MAX_STRING_LENGTH));
+    expect(request.assertions[1].expected).toBeUndefined();
+    expect(longInput.steps[0].target).toBe("t".repeat(600));
+    expect(request.steps).not.toBe(longInput.steps);
+    expect(request.assertions).not.toBe(longInput.assertions);
+
+    dispatchReply(iframe, request.id, PREVIEW_ORIGIN);
+    expect((await promise).ran).toBe(true);
+  });
+
   it("ignores replies from a different origin or a different source window and times out", async () => {
+    vi.useFakeTimers();
     const iframe = mountIframe();
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 150, retryMs: 50 });
+    await vi.advanceTimersByTimeAsync(0);
     const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
 
     dispatchReply(iframe, id, "http://evil.example");
     dispatchReply(iframe, id, PREVIEW_ORIGIN, {}, window);
     dispatchReply(iframe, "other-id", PREVIEW_ORIGIN);
 
+    await vi.advanceTimersByTimeAsync(150);
     expect(await promise).toEqual({
       ran: false,
       passed: false,
@@ -132,28 +179,57 @@ describe("runFlowTestViaPostMessage", () => {
     });
   });
 
-  it("retries up to three sends total and resolves on the second send", async () => {
+  it("rejects replies with a wrong type, wrong source or non-boolean ran/passed", async () => {
+    vi.useFakeTimers();
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 150, retryMs: 50 });
+    await vi.advanceTimersByTimeAsync(0);
+    const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
+
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, { type: "wrong-type" });
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, { source: "wrong-source" });
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, { ran: "true" });
+    dispatchReply(iframe, id, PREVIEW_ORIGIN, { passed: 1 });
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await promise).toEqual({
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: [FLOW_HARNESS_NO_RESPONSE_NOTE],
+    });
+  });
+
+  it("keeps retrying until the timeout and resolves on the second send", async () => {
+    vi.useFakeTimers();
     const iframe = mountIframe();
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 60 });
+    await vi.advanceTimersByTimeAsync(0);
     expect(postSpy).toHaveBeenCalledTimes(1);
 
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    await vi.advanceTimersByTimeAsync(60);
     expect(postSpy).toHaveBeenCalledTimes(2);
     const id = (postSpy.mock.calls[1][0] as FlowPostMessageRequest).id;
     dispatchReply(iframe, id, PREVIEW_ORIGIN);
 
     expect((await promise).ran).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(1000);
     expect(postSpy).toHaveBeenCalledTimes(2);
   });
 
   it("times out honestly when the harness never replies", async () => {
+    vi.useFakeTimers();
     const iframe = mountIframe();
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
-    const result = await runFlowTestViaPostMessage(iframe, input, { timeoutMs: 160, retryMs: 50 });
+    const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 160, retryMs: 50 });
+    await vi.advanceTimersByTimeAsync(160);
+    const result = await promise;
     expect(result).toEqual({
       ran: false,
       passed: false,
@@ -161,7 +237,48 @@ describe("runFlowTestViaPostMessage", () => {
       failures: [],
       notes: [FLOW_HARNESS_NO_RESPONSE_NOTE],
     });
-    expect(postSpy).toHaveBeenCalledTimes(3);
+    expect(postSpy).toHaveBeenCalledTimes(4);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(postSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it("clears the retry interval when the timeout fires", async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    const clearIntervalSpy = vi.spyOn(window, "clearInterval");
+    const iframe = mountIframe();
+    vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 150, retryMs: 50 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    const intervalId = setIntervalSpy.mock.results[0].value;
+
+    await vi.advanceTimersByTimeAsync(150);
+    await promise;
+    expect(clearIntervalSpy).toHaveBeenCalledWith(intervalId);
+  });
+
+  it("serializes concurrent calls and produces distinct ids", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const firstPromise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
+    const secondPromise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    const firstId = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
+
+    dispatchReply(iframe, firstId, PREVIEW_ORIGIN);
+    expect((await firstPromise).ran).toBe(true);
+    await flushMicrotasks();
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    const secondId = (postSpy.mock.calls[1][0] as FlowPostMessageRequest).id;
+    expect(secondId).not.toBe(firstId);
+
+    dispatchReply(iframe, secondId, PREVIEW_ORIGIN);
+    expect((await secondPromise).ran).toBe(true);
   });
 
   it("returns the existing unavailable shape for missing or non-http iframe src", async () => {
@@ -185,6 +302,7 @@ describe("runFlowTestViaPostMessage", () => {
     const removeSpy = vi.spyOn(window, "removeEventListener");
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
+    await flushMicrotasks();
     const id = (vi.mocked(iframe.contentWindow!.postMessage).mock.calls[0][0] as FlowPostMessageRequest).id;
     dispatchReply(iframe, id, PREVIEW_ORIGIN);
     expect((await promise).ran).toBe(true);
@@ -199,8 +317,29 @@ describe("runFlowTestViaPostMessage", () => {
   });
 });
 
+describe("protocol-constant parity", () => {
+  it("uses the same protocol literals as the sidecar harness script", () => {
+    const sidecarSource = fs.readFileSync(
+      path.resolve(__dirname, "../../../../apps/desktop/sidecar/src/flow-harness.ts"),
+      "utf-8",
+    );
+    expect(sidecarSource).toContain(FLOW_HARNESS_URL_PATH);
+    expect(sidecarSource).toContain(FLOW_HARNESS_ORIGIN_SOURCE);
+    expect(sidecarSource).toContain(FLOW_HARNESS_RESULT_SOURCE);
+    expect(sidecarSource).toContain(FLOW_HARNESS_REQUEST_TYPE);
+    expect(sidecarSource).toContain(FLOW_HARNESS_RESULT_TYPE);
+    expect(sidecarSource).toContain(`MAX_STEPS = ${FLOW_STEP_LIMIT}`);
+    expect(sidecarSource).toContain(`MAX_STRING_LENGTH = ${FLOW_MAX_STRING_LENGTH}`);
+  });
+});
+
 describe("runFlowTest with a cross-origin preview iframe", () => {
+  beforeEach(() => {
+    setDesktopEnv(true);
+  });
+
   afterEach(() => {
+    setDesktopEnv(false);
     vi.restoreAllMocks();
   });
 
@@ -209,6 +348,7 @@ describe("runFlowTest with a cross-origin preview iframe", () => {
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
     const promise = runFlowTest(input);
+    await flushMicrotasks();
     expect(postSpy).toHaveBeenCalled();
     const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
     dispatchReply(iframe, id, PREVIEW_ORIGIN, { passed: true });
@@ -217,5 +357,32 @@ describe("runFlowTest with a cross-origin preview iframe", () => {
     expect(result.ran).toBe(true);
     expect(result.passed).toBe(true);
     expect(result.notes).toEqual(["ok"]);
+  });
+
+  it("does not use the bridge outside desktop", async () => {
+    setDesktopEnv(false);
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    expect(await runFlowTest(input)).toEqual({
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: [FLOW_IFRAME_UNAVAILABLE_NOTE],
+    });
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it("never posts to the child window for a same-origin iframe", async () => {
+    const iframe = mountIframe(`${window.location.origin}/`);
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+
+    const result = await runFlowTest({
+      steps: [{ action: "click", target: "#add" }],
+      assertions: [{ label: "not blank", kind: "not-blank" }],
+    });
+    expect(result.ran).toBe(true);
+    expect(postSpy).not.toHaveBeenCalled();
   });
 });
