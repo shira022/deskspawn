@@ -1,0 +1,201 @@
+import type { FlowAssertion, FlowStep, FlowTestInput } from "./tools";
+
+export interface FlowAssertionResult {
+  label: string;
+  kind: 'count' | 'text-contains' | 'sum' | 'not-blank';
+  expected?: string | number;
+  actual?: string | number;
+  passed: boolean;
+}
+
+export interface FlowTestResult {
+  ran: boolean;
+  passed: boolean;
+  results: FlowAssertionResult[];
+  failures: string[];
+  notes: string[];
+}
+
+export const FLOW_HARNESS_ORIGIN_SOURCE = 'deskspawn-shell';
+export const FLOW_HARNESS_RESULT_SOURCE = 'deskspawn-flow-harness';
+export const FLOW_HARNESS_REQUEST_TYPE = 'flow-request';
+export const FLOW_HARNESS_RESULT_TYPE = 'flow-result';
+export const FLOW_HARNESS_URL_PATH = '/__deskspawn/flow-harness.js';
+export const FLOW_STEP_LIMIT = 10;
+export const FLOW_ASSERTION_LIMIT = 10;
+export const FLOW_MAX_STRING_LENGTH = 500;
+export const FLOW_HARNESS_NO_RESPONSE_NOTE = 'preview flow harness did not respond';
+export const FLOW_IFRAME_UNAVAILABLE_NOTE = 'preview iframe not available';
+
+const FLOW_KINDS: readonly FlowAssertionResult['kind'][] = [
+  'count',
+  'text-contains',
+  'sum',
+  'not-blank',
+];
+
+let flowRequestSeq = 0;
+
+function clampString(value: unknown): string {
+  return typeof value === 'string' ? value.slice(0, FLOW_MAX_STRING_LENGTH) : '';
+}
+
+function sanitizeScalar(value: unknown): string | number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string') return clampString(value);
+  return undefined;
+}
+
+function sanitizeStrings(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 50).map(clampString);
+}
+
+function sanitizeResults(raw: unknown): FlowAssertionResult[] {
+  if (!Array.isArray(raw)) return [];
+  const results: FlowAssertionResult[] = [];
+  for (const item of raw.slice(0, FLOW_ASSERTION_LIMIT)) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (!FLOW_KINDS.includes(r.kind as FlowAssertionResult['kind'])) continue;
+    if (typeof r.passed !== 'boolean') continue;
+    results.push({
+      label: clampString(r.label),
+      kind: r.kind as FlowAssertionResult['kind'],
+      expected: sanitizeScalar(r.expected),
+      actual: sanitizeScalar(r.actual),
+      passed: r.passed,
+    });
+  }
+  return results;
+}
+
+export interface FlowPostMessageRequest {
+  source: typeof FLOW_HARNESS_ORIGIN_SOURCE;
+  type: typeof FLOW_HARNESS_REQUEST_TYPE;
+  id: string;
+  steps: FlowStep[];
+  assertions: FlowAssertion[];
+}
+
+export interface FlowPostMessageResult extends FlowTestResult {
+  source: typeof FLOW_HARNESS_RESULT_SOURCE;
+  type: typeof FLOW_HARNESS_RESULT_TYPE;
+  id: string;
+}
+
+export async function runFlowTestViaPostMessage(
+  iframe: HTMLIFrameElement,
+  input: FlowTestInput,
+  opts?: { timeoutMs?: number; retryMs?: number },
+): Promise<FlowTestResult> {
+  const unavailable: FlowTestResult = {
+    ran: false,
+    passed: false,
+    results: [],
+    failures: [],
+    notes: [FLOW_IFRAME_UNAVAILABLE_NOTE],
+  };
+
+  let previewOrigin: string;
+  try {
+    const url = new URL(iframe.src);
+    if (!/^https?:$/.test(url.protocol) || !url.origin || url.origin === 'null') {
+      return unavailable;
+    }
+    previewOrigin = url.origin;
+  } catch {
+    return unavailable;
+  }
+
+  let previewWindow: Window | null;
+  try {
+    previewWindow = iframe.contentWindow;
+  } catch {
+    return unavailable;
+  }
+  if (!previewWindow) return unavailable;
+
+  const timeoutMs = opts?.timeoutMs ?? 15000;
+  const retryMs = opts?.retryMs ?? 400;
+  const id = `flow-${++flowRequestSeq}-${Math.random().toString(36).slice(2)}`;
+  const request: FlowPostMessageRequest = {
+    source: FLOW_HARNESS_ORIGIN_SOURCE,
+    type: FLOW_HARNESS_REQUEST_TYPE,
+    id,
+    steps: input.steps,
+    assertions: input.assertions,
+  };
+
+  return new Promise<FlowTestResult>((resolve) => {
+    let settled = false;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+
+    const cleanup = () => {
+      window.removeEventListener('message', onMessage);
+      for (const timer of timers) clearTimeout(timer);
+    };
+
+    const finish = (result: FlowTestResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      if (settled) return;
+      let currentWindow: Window | null;
+      try {
+        currentWindow = iframe.contentWindow;
+      } catch {
+        return;
+      }
+      if (event.source !== currentWindow || event.origin !== previewOrigin) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+      const msg = data as Record<string, unknown>;
+      if (
+        msg.source !== FLOW_HARNESS_RESULT_SOURCE ||
+        msg.type !== FLOW_HARNESS_RESULT_TYPE ||
+        msg.id !== id ||
+        typeof msg.ran !== 'boolean' ||
+        typeof msg.passed !== 'boolean'
+      ) {
+        return;
+      }
+      finish({
+        ran: msg.ran,
+        passed: msg.passed,
+        results: sanitizeResults(msg.results),
+        failures: sanitizeStrings(msg.failures),
+        notes: sanitizeStrings(msg.notes),
+      });
+    };
+
+    window.addEventListener('message', onMessage);
+
+    const send = () => {
+      try {
+        previewWindow?.postMessage(request, previewOrigin);
+      } catch {
+        // The iframe may be navigating; later retries can still reach the harness.
+      }
+    };
+
+    send();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const at = attempt * retryMs;
+      if (at < timeoutMs) timers.push(setTimeout(send, at));
+    }
+    timers.push(setTimeout(() => {
+      finish({
+        ran: false,
+        passed: false,
+        results: [],
+        failures: [],
+        notes: [FLOW_HARNESS_NO_RESPONSE_NOTE],
+      });
+    }, timeoutMs));
+  });
+}

@@ -20,6 +20,7 @@ import { createSerialQueue } from './install-queue.js';
 import { initMCPClients, closeMCPClients } from './mcp-client.js';
 import { findListeningPids, nextFallbackPort } from './port-utils.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { patchViteConfigForFlowHarness } from './flow-harness.js';
 // preview import removed — no longer needed (no Tauri backend)
 
 // ── In-memory API key store (received from Rust backend, never from frontend) ─
@@ -1256,6 +1257,7 @@ async function startWorkspaceDevServer(dir: string) {
   // Ensure the project's vite.config.ts ignores .deskspawn/ to prevent
   // unnecessary HMR reloads when checkpoints are created/restored.
   patchViteConfigForDotDeskspawn(dir);
+  patchViteConfigForFlowHarness(dir);
 
   // Host has no npm — use Bun (resolveBunPath() で解決, shell:false).
   // PORT env は vite に効かないため CLI オプションでポートを固定する

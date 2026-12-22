@@ -1,0 +1,78 @@
+# ADR-027: Runtime flow verification across the cross-origin preview iframe (desktop)
+
+## Status
+
+proposed
+
+## Context
+
+ADR-023 added the `run_flow_test` gate: the engine clicks and types inside the preview, then asserts
+counts, text, sums and non-blank content. Its implementation in `packages/shared/src/engine/tool-executors.ts`
+assumed a same-origin preview iframe and read `iframe.contentDocument` directly.
+
+That assumption holds on the web build, where the preview is served from the same origin. It does not hold
+on the desktop build: the shell is served from `http://tauri.localhost` while the preview is the generated
+app's Vite dev server on `http://localhost:<5174..5179>`, started by the sidecar. `iframe.contentDocument`
+is therefore `null` and `runFlowTest()` returned `{ ran: false, notes: ['preview iframe not available'] }`
+before its first step. On the desktop product the gate reported `not-run` for every generated app
+(reported as #279), so the end-of-pipeline behaviour check silently covered nothing.
+
+Candidates that were rejected:
+
+- **Drive the preview through WebView2 CDP from Rust.** Requires a new direct Rust dependency
+  (`webview2-com`) that the repository dependency policy reserves for human approval, cannot be compiled
+  or tested in the Linux/WSL development environment, and would need the flow semantics (target
+  resolution, native value setter, assertion rounding) re-implemented outside the shared engine.
+- **Expose a CDP port on the embedded WebView2 and drive it from the sidecar.** It would ship a debugging
+  endpoint open to every local process in the product, weakening isolation for a test-only feature.
+- **Serve the preview under the shell origin.** Vite's generated app config resolves `@` through
+  `__dirname`; wrapping the config from another directory silently breaks that alias, and proxying Vite
+  plus its HMR websocket duplicates the dev server.
+
+## Decision
+
+1. **The flow test runs inside the preview page through a fixed harness script.** The sidecar already
+   patches the generated app's `vite.config.ts` before starting its dev server. It now also writes
+   `deskspawn-flow-harness.plugin.mjs` into the generated app root and adds it to the `plugins` array
+   (idempotent, marker `deskspawn-flow-harness`). That plugin is `apply: 'serve'`, so a production build
+   never sees it, and it is plain app-root content so exported apps keep a resolvable import (both export
+   paths exclude `.deskspawn/`). It serves the harness script at `/__deskspawn/flow-harness.js` and injects
+   `<script type="module" src="/__deskspawn/flow-harness.js">` before `</body>`.
+2. **The harness is fixed code, never model output.** It mirrors ADR-023's executor semantics: selector or
+   `text=` target resolution over buttons and links, `.click()` or a synthetic `MouseEvent`, typing through
+   the native value setter followed by `input`/`change`, two animation frames plus a 60ms settle, `count` /
+   `text-contains` / `sum` / `not-blank` assertions retried up to three times 150ms apart, and the preview's
+   captured console errors appended to the notes. Payloads over 10 steps or 10 assertions are rejected.
+3. **Transport is `postMessage` with origin and source pinning.** The shell sends
+   `{ source: 'deskspawn-shell', type: 'flow-request', id, steps, assertions }` to the iframe window with
+   `targetOrigin` set to the origin of the iframe's `src` (never `'*'`). It accepts a reply only when
+   `event.source` is the iframe window, `event.origin` matches that origin, the payload is
+   `{ source: 'deskspawn-flow-harness', type: 'flow-result' }` with the same id, and the booleans and
+   arrays have the expected shapes (strings clamped to 500 characters). The harness only accepts messages
+   whose `event.source` is its parent, replies with `targetOrigin` set to the requester's `event.origin`,
+   and ignores request ids it has already accepted or is still running, so the shell's retry cannot execute
+   the same flow twice.
+4. **Same-origin stays on the direct path.** `runFlowTest()` keeps reading the iframe directly when
+   `iframe.src` shares the shell origin; it switches to the bridge when the origin differs or the
+   `contentDocument` access fails, so the web build is unchanged.
+5. **Failure is honest.** No harness reply within 15 seconds (3 sends) yields
+   `{ ran: false, notes: ['preview flow harness did not respond'] }`; a missing or non-HTTP iframe src
+   yields the existing `preview iframe not available` shape. Either way the gate stays `not-run` and the
+   pipeline summary keeps reporting that runtime behaviour was not verified.
+
+## Consequences
+
+Improves: the ADR-023 gate actually executes on the desktop product, with no new dependency, no new
+process, no debug endpoint and no Rust change; the shell-side bridge is a pure TypeScript function covered
+by unit tests, so the cross-origin path is testable without a Windows build.
+
+Worsens: the harness duplicates roughly 150 lines of DOM-walking semantics that also exist in the shared
+engine, because the sidecar's TypeScript project cannot import the shared package (separate `rootDir`, no
+DOM lib). The two copies are pinned by mirrored tests; any change to target resolution or assertion
+semantics must be applied to both `packages/shared/src/engine/tool-executors.ts` and
+`apps/desktop/sidecar/src/flow-harness.ts`. The generated app gains one infrastructure file at its root.
+Any page that can frame the preview dev server can send a flow request (it is a localhost dev server and
+the reply only goes back to the requester), which is accepted as a dev-time surface.
+
+Out of scope: screenshots across the cross-origin iframe (`html2canvas` cannot read it) and the unmounted
+iframe cascade tracked in #280.

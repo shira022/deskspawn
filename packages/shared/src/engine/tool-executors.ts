@@ -17,6 +17,13 @@ import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
 import type { FlowAssertion, FlowTestInput } from "./tools";
+import {
+  runFlowTestViaPostMessage,
+  type FlowAssertionResult,
+  type FlowTestResult,
+} from "./flow-harness";
+
+export type { FlowAssertionResult, FlowTestResult } from "./flow-harness";
 
 // ── App ID management ──────────────────────────────────────────────────────
 
@@ -887,22 +894,6 @@ const delay = (ms: number): Promise<void> =>
 
 // ── Runtime Flow Test ──────────────────────────────────────────────────────────
 
-export interface FlowAssertionResult {
-  label: string;
-  kind: 'count' | 'text-contains' | 'sum' | 'not-blank';
-  expected?: string | number;
-  actual?: string | number;
-  passed: boolean;
-}
-
-export interface FlowTestResult {
-  ran: boolean;
-  passed: boolean;
-  results: FlowAssertionResult[];
-  failures: string[];
-  notes: string[];
-}
-
 type FlowWindow = Window & {
   HTMLInputElement: typeof HTMLInputElement;
   HTMLTextAreaElement: typeof HTMLTextAreaElement;
@@ -1036,15 +1027,23 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
   const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
   if (!iframe) return unavailable;
 
+  try {
+    if (iframe.src && new URL(iframe.src).origin !== window.location.origin) {
+      return runFlowTestViaPostMessage(iframe, input);
+    }
+  } catch {
+    return runFlowTestViaPostMessage(iframe, input);
+  }
+
   let win: FlowWindow | null;
   let doc: Document | null;
   try {
     win = iframe.contentWindow as FlowWindow | null;
     doc = iframe.contentDocument ?? win?.document ?? null;
   } catch {
-    return unavailable;
+    return runFlowTestViaPostMessage(iframe, input);
   }
-  if (!win || !doc) return unavailable;
+  if (!win || !doc) return runFlowTestViaPostMessage(iframe, input);
 
   const notes: string[] = [];
   for (const step of input.steps) {
