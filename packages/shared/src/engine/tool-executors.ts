@@ -16,7 +16,7 @@ import {
 import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
-import { ensurePreviewPane } from "../lib/preview/pane";
+import { ensurePreviewPane, getRightPane } from "../lib/preview/pane";
 import type { FlowAssertion, FlowTestInput } from "./tools";
 import {
   FLOW_IFRAME_UNAVAILABLE_NOTE,
@@ -909,7 +909,12 @@ async function waitForPreviewIframe(timeoutMs = 3000): Promise<HTMLIFrameElement
   const existing = document.getElementById("preview-iframe") as HTMLIFrameElement | null;
   if (existing) return existing;
 
+  const switchedToPreview = getRightPane() !== "preview";
   ensurePreviewPane();
+  const immediate = document.getElementById("preview-iframe") as HTMLIFrameElement | null;
+  if (immediate) return immediate;
+  if (!isDesktopEnv() && !switchedToPreview) return null;
+
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     await delay(50);

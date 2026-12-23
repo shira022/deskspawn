@@ -64,6 +64,7 @@ function missingUiIssues(result: Awaited<ReturnType<typeof takeScreenshot>>) {
 describe("takeScreenshot render wait", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delete (window as unknown as { __DESKSPAWN_DESKTOP__?: boolean }).__DESKSPAWN_DESKTOP__;
     document.body.innerHTML = "";
     setRightPane("preview");
     html2canvasMock.mockResolvedValue(makeFakeCanvas());
@@ -273,6 +274,14 @@ describe("takeScreenshot render wait", () => {
     const result = await takeScreenshot({ iframeWaitMs: 10, waitAfterLoad: 0 });
     expect(result.success).toBe(false);
     expect(result.error).toBe("Preview iframe not found.");
+    expect(html2canvasMock).not.toHaveBeenCalled();
+  });
+
+  it("returns immediately on web builds when the preview iframe is absent", async () => {
+    const startedAt = Date.now();
+    const result = await takeScreenshot();
+    expect(result).toEqual({ success: false, error: "Preview iframe not found." });
+    expect(Date.now() - startedAt).toBeLessThan(500);
     expect(html2canvasMock).not.toHaveBeenCalled();
   });
 
