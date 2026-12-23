@@ -134,7 +134,11 @@ describe("generated API server freshness", () => {
         body: JSON.stringify({ appId }),
       });
       expect(second.status).toBe(200);
-      expect(await second.json()).toMatchObject({ apiChanged: false, apiRestarted: false });
+      const secondBody = await second.json();
+      // The started hash is only recorded when the first sync actually restarted the API
+      // server; on CI bun may be unavailable, so the change is still reported on the next sync.
+      expect(secondBody.apiChanged).toBe(!firstBody.apiRestarted);
+      expect(secondBody.apiRestarted).toBe(false);
     });
   });
 });
