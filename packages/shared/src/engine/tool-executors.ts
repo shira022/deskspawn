@@ -16,6 +16,7 @@ import {
 import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
+import { ensurePreviewPane } from "../lib/preview/pane";
 import type { FlowAssertion, FlowTestInput } from "./tools";
 import {
   FLOW_IFRAME_UNAVAILABLE_NOTE,
@@ -575,6 +576,11 @@ interface ScreenshotOptions {
   /** #root 描画待ちのポーリング間隔（ミリ秒）。デフォルト: 500ms */
   renderPollIntervalMs?: number;
   /**
+   * How long to wait for #preview-iframe to mount after switching to the
+   * preview pane (milliseconds). Default: 3000ms
+   */
+  iframeWaitMs?: number;
+  /**
    * クロスオリジンで `contentDocument` に触れられない場合に追加で待つ固定時間
    * （ミリ秒）。デフォルト: 5000ms（テストで短縮するために指定可能）
    */
@@ -894,6 +900,25 @@ async function detectIframeErrors(iframe: HTMLIFrameElement): Promise<DetectedIs
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Returns the preview iframe, first asking the layout to show the preview pane
+ * (the DB inspector unmounts it) and then polling until the iframe is mounted.
+ * Returns null when it does not appear within timeoutMs.
+ */
+async function waitForPreviewIframe(timeoutMs = 3000): Promise<HTMLIFrameElement | null> {
+  const existing = document.getElementById("preview-iframe") as HTMLIFrameElement | null;
+  if (existing) return existing;
+
+  ensurePreviewPane();
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await delay(50);
+    const iframe = document.getElementById("preview-iframe") as HTMLIFrameElement | null;
+    if (iframe) return iframe;
+    if (Date.now() >= deadline) return null;
+  }
+}
+
 // ── Runtime Flow Test ──────────────────────────────────────────────────────────
 
 type FlowWindow = Window & {
@@ -1028,7 +1053,10 @@ function typeIntoTarget(win: FlowWindow, el: Element, value: string): void {
   el.dispatchEvent(new win.Event('change', { bubbles: true }));
 }
 
-export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult> {
+export async function runFlowTest(
+  input: FlowTestInput,
+  options?: { iframeWaitMs?: number },
+): Promise<FlowTestResult> {
   const unavailable: FlowTestResult = {
     ran: false,
     passed: false,
@@ -1037,7 +1065,7 @@ export async function runFlowTest(input: FlowTestInput): Promise<FlowTestResult>
     notes: [FLOW_IFRAME_UNAVAILABLE_NOTE],
   };
 
-  const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement | null;
+  const iframe = await waitForPreviewIframe(options?.iframeWaitMs ?? 3000);
   if (!iframe) return unavailable;
 
   const src = iframe.src;
@@ -1292,7 +1320,7 @@ async function waitForIframeReady(iframe: HTMLIFrameElement, waitAfterLoad: numb
  */
 export async function takeScreenshot(options?: ScreenshotOptions): Promise<ScreenshotResult> {
   try {
-    const previewIframe = document.getElementById("preview-iframe") as HTMLIFrameElement | null;
+    const previewIframe = await waitForPreviewIframe(options?.iframeWaitMs ?? 3000);
     if (!previewIframe) {
       return { success: false, error: "Preview iframe not found." };
     }

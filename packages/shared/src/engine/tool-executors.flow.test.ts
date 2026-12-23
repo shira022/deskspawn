@@ -19,6 +19,7 @@ vi.mock("html2canvas", () => ({ default: vi.fn() }));
 vi.mock("pixelmatch", () => ({ default: vi.fn() }));
 
 import { evaluateFlowAssertion, resolveFlowTarget, runFlowTest } from "./tool-executors";
+import { getRightPane, setRightPane } from "../lib/preview/pane";
 import type { FlowAssertion, FlowTestInput } from "./tools";
 
 function mountFixture(): Document {
@@ -256,13 +257,17 @@ function mountSameOriginIframe(): HTMLIFrameElement {
 describe("runFlowTest", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+    setRightPane("preview");
   });
 
   it("returns ran: false when no preview iframe exists", async () => {
-    const result = await runFlowTest({
-      steps: [{ action: "click", target: "text=Save entry" }],
-      assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
-    });
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "text=Save entry" }],
+        assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+      },
+      { iframeWaitMs: 10 },
+    );
     expect(result).toEqual({
       ran: false,
       passed: false,
@@ -359,5 +364,26 @@ describe("runFlowTest", () => {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  it("switches from the DB pane to preview and runs when the iframe mounts shortly after", async () => {
+    setRightPane("db");
+    const promise = runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
+      },
+      { iframeWaitMs: 500 },
+    );
+
+    setTimeout(() => {
+      const iframe = mountSameOriginIframe();
+      iframe.contentDocument!.body.innerHTML = '<button id="add">Add</button>';
+    }, 60);
+
+    const result = await promise;
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(getRightPane()).toBe("preview");
   });
 });
