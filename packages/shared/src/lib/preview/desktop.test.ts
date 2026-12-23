@@ -400,3 +400,62 @@ describe("DesktopPreviewManager syncAndReload()", () => {
     expect(manager.url).toBe("http://localhost:5174/");
   });
 });
+
+describe("DesktopPreviewManager syncForErrors()", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function bootReady(manager: DesktopPreviewManager, appId: string): Promise<void> {
+    vi.mocked(sidecarFetch)
+      .mockResolvedValueOnce(jsonResponse(200, { url: "http://localhost:5174/", port: 5174 }))
+      .mockResolvedValueOnce(jsonResponse(200, { ready: true, port: 5174 }));
+    await manager.boot(appId);
+    vi.clearAllMocks();
+  }
+
+  it("does not resolve until the /api/preview/sync fetch settles", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+
+    let resolveSync!: (r: Response) => void;
+    const syncPromise = new Promise<Response>((resolve) => {
+      resolveSync = resolve;
+    });
+    vi.mocked(sidecarFetch).mockReturnValueOnce(syncPromise);
+
+    let settled = false;
+    const syncForErrorsPromise = manager
+      .syncForErrors("app-1")
+      .then(() => { settled = true; });
+
+    expect(vi.mocked(sidecarFetch).mock.calls[0][0]).toBe("/api/preview/sync");
+    expect(settled).toBe(false);
+
+    resolveSync(jsonResponse(200, { synced: 0, desktopDirect: true }));
+    await syncForErrorsPromise;
+    expect(settled).toBe(true);
+  });
+
+  it("logs when the sync response reports apiRestarted: true", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const states = trackState(manager);
+
+    vi.mocked(sidecarFetch).mockResolvedValueOnce(
+      jsonResponse(200, { apiRestarted: true }),
+    );
+    await manager.syncForErrors("app-1");
+
+    const syncCalls = vi.mocked(sidecarFetch).mock.calls;
+    expect(syncCalls).toHaveLength(1);
+    expect(syncCalls[0][0]).toBe("/api/preview/sync");
+    expect(syncCalls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(JSON.parse(String(syncCalls[0][1]?.body))).toEqual({ appId: "app-1" });
+    expect(states[states.length - 1].logs.some((l) => l.includes("restarted"))).toBe(true);
+  });
+});

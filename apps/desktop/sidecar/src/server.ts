@@ -8,6 +8,7 @@ import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { createHash } from 'node:crypto';
 
 // HTML entity escaping helper — prevents XSS when embedding user input in HTML templates
 function escapeHtml(s: string): string {
@@ -1048,7 +1049,7 @@ function killProcessTree(pid: number) {
 function killPortOwner(port: number, label: string) {
   if (process.platform !== 'win32') {
     try {
-      const pid = execSync(`lsof -ti:${port} 2>/dev/null`, { encoding: 'utf-8', timeout: 3000 }).trim();
+      const pid = execSync(`lsof -nP -tiTCP:${port} -sTCP:LISTEN 2>/dev/null`, { encoding: 'utf-8', timeout: 3000 }).trim();
       if (pid) {
         console.log(`[${label}] Killing orphan PID ${pid} holding port ${port}...`);
         execSync(`kill -9 ${pid} 2>/dev/null`, { timeout: 3000 });
@@ -1134,6 +1135,23 @@ const API_MAX_FALLBACK = 10;
 let apiProcess: ReturnType<typeof spawn> | null = null;
 let apiActualPort = API_DESIRED_PORT;
 let apiReady = false;
+let apiEntryHash: string | null = null;
+
+/** sha256 of the app's src/server.ts, or null when the file does not exist. */
+export function serverEntryHash(dir: string): string | null {
+  try {
+    const entry = path.join(dir, 'src', 'server.ts');
+    if (!fs.existsSync(entry)) return null;
+    return createHash('sha256').update(fs.readFileSync(entry)).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/** True when the on-disk backend entry differs from the hash the running process was started with. */
+export function shouldRestartApiServer(dir: string, startedHash: string | null): boolean {
+  return serverEntryHash(dir) !== startedHash;
+}
 
 function stopApiServer() {
   if (apiProcess && apiProcess.pid) {
@@ -1144,6 +1162,7 @@ function stopApiServer() {
   killPortOwnersInBand(API_DESIRED_PORT, API_MAX_FALLBACK + 1, 'apiserver');
   apiProcess = null;
   apiReady = false;
+  apiEntryHash = null;
 }
 
 /** Patch vite.config.ts's /api proxy target to the actual API port. */
@@ -1213,6 +1232,7 @@ async function startApiServer(dir: string): Promise<number> {
       apiProcess = child;
       apiActualPort = port;
       apiReady = true;
+      apiEntryHash = serverEntryHash(dir);
       console.log(`[apiserver] API server ready at http://localhost:${port}`);
       patchViteConfigApiProxy(dir, port);
       return port;
@@ -1223,6 +1243,30 @@ async function startApiServer(dir: string): Promise<number> {
   }
   console.error('[apiserver] Failed to start API server after fallback attempts');
   return 0;
+}
+
+/**
+ * Restart the generated app's API server when src/server.ts changed on disk.
+ * Best effort: a failed restart is reported in the result instead of throwing.
+ */
+export async function ensureApiServerFresh(dir: string): Promise<{
+  apiChanged: boolean;
+  restarted: boolean;
+  apiPort: number;
+  apiError?: string;
+}> {
+  const changed = shouldRestartApiServer(dir, apiEntryHash);
+  if (!changed) return { apiChanged: false, restarted: false, apiPort: apiActualPort };
+  if (serverEntryHash(dir) === null) {
+    stopApiServer();
+    return { apiChanged: true, restarted: true, apiPort: 0 };
+  }
+  try {
+    const port = await startApiServer(dir);
+    return { apiChanged: true, restarted: port > 0, apiPort: port };
+  } catch (e: any) {
+    return { apiChanged: true, restarted: false, apiPort: apiActualPort, apiError: e?.message || String(e) };
+  }
 }
 
 /** Poll http://localhost:<port>/api/health until ready or timeout. */
@@ -2444,7 +2488,7 @@ app.post('/api/preview/start', async (req, res) => {
 // Sync files to the running preview (Vite HMR applies changes automatically)
 // デスクトップ版では実体ディレクトリを直接編集するため同期は不要（ADR-008）。
 // files は任意: 送られてきた場合のみ実体に書き込む（Web互換フロー用）。
-app.post('/api/preview/sync', (req, res) => {
+app.post('/api/preview/sync', async (req, res) => {
   try {
     const { projectId: projectIdRaw, appId, files } = req.body || {};
     const projectId = appId || projectIdRaw;
@@ -2463,7 +2507,15 @@ app.post('/api/preview/sync', (req, res) => {
     if (!files || typeof files !== 'object') {
       // デスクトップフロー: 実体を直接参照しているため同期不要。
       reapplyFlowHarness();
-      res.json({ synced: 0, desktopDirect: true });
+      const api = await ensureApiServerFresh(dir);
+      res.json({
+        synced: 0,
+        desktopDirect: true,
+        apiChanged: api.apiChanged,
+        apiRestarted: api.restarted,
+        apiPort: api.apiPort,
+        ...(api.apiError ? { apiError: api.apiError } : {}),
+      });
       return;
     }
     const rootResolved = path.resolve(dir);
@@ -2493,7 +2545,14 @@ app.post('/api/preview/sync', (req, res) => {
       }
     }
     reapplyFlowHarness();
-    res.json({ synced: Object.keys(files).length });
+    const api = await ensureApiServerFresh(dir);
+    res.json({
+      synced: Object.keys(files).length,
+      apiChanged: api.apiChanged,
+      apiRestarted: api.restarted,
+      apiPort: api.apiPort,
+      ...(api.apiError ? { apiError: api.apiError } : {}),
+    });
   } catch (e: any) {
     res.status(500).json({ error: e.message || String(e) });
   }

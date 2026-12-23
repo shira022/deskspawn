@@ -223,22 +223,26 @@ export class DesktopPreviewManager {
     }
   }
 
-  /** ファイル送信なしでサイドカーに再パッチを依頼する（最良努力） */
+  /** Ask the sidecar to re-apply the flow-harness patch and restart a changed backend (best effort). */
   private async syncForFlowHarness(appId: string): Promise<void> {
     try {
-      await sidecarFetch("/api/preview/sync", {
+      // A backend restart with port fallback can take a few seconds.
+      const res = await sidecarFetch("/api/preview/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ appId }),
-        signal: AbortSignal.timeout(1500),
+        signal: AbortSignal.timeout(15000),
       });
+      const data = await res.json().catch(() => ({}));
+      if (data && data.apiRestarted === true) {
+        this.addLog("API server restarted after src/server.ts changed");
+      }
     } catch {
-      // 再パッチ失敗はプレビュー起動を妨げない
+      // A re-patch or restart failure must not block the preview.
     }
   }
 
-  /** デスクトップではファイル同期は不要（Vite HMR がファイル変更を反映、ADR-008）。
-   *  サイドカーの /api/preview/sync に flow-harness パッチの再適用だけを依頼する。 */
+  /** Desktop needs no file sync (Vite HMR applies changes, ADR-008); only trigger the sync endpoint. */
   async syncAndReload(appId: string): Promise<void> {
     if (this._appId !== appId) {
       await this.boot(appId);
@@ -249,9 +253,15 @@ export class DesktopPreviewManager {
     this.setState({ status: "ready" });
   }
 
-  /** エラーチェック前の同期 — デスクトップでは syncAndReload と同じ（Vite HMR が反映） */
+  /** Await the sync before error checks / visual_qa so a restarted API server serves the new routes. */
   async syncForErrors(appId: string): Promise<void> {
-    await this.syncAndReload(appId);
+    if (this._appId !== appId) {
+      await this.boot(appId);
+      await this.syncForFlowHarness(appId);
+      return;
+    }
+    this.setState({ status: "ready" });
+    await this.syncForFlowHarness(appId);
   }
 
   /** tsc --noEmit + Viteエラー検出（サイドカーで実行） */
