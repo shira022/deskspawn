@@ -18,7 +18,12 @@ vi.mock("../lib/storage", () => ({
 vi.mock("html2canvas", () => ({ default: vi.fn() }));
 vi.mock("pixelmatch", () => ({ default: vi.fn() }));
 
-import { evaluateFlowAssertion, resolveFlowTarget, runFlowTest } from "./tool-executors";
+import {
+  evaluateFlowAssertion,
+  FLOW_PREVIEW_NOT_READY_NOTE,
+  resolveFlowTarget,
+  runFlowTest,
+} from "./tool-executors";
 import { getRightPane, setRightPane } from "../lib/preview/pane";
 import type { FlowAssertion, FlowTestInput } from "./tools";
 
@@ -251,6 +256,7 @@ function mountSameOriginIframe(): HTMLIFrameElement {
     configurable: true,
     value: `${window.location.origin}/`,
   });
+  iframe.contentDocument!.body.innerHTML = '<div id="root"><div>ready</div></div>';
   return iframe;
 }
 
@@ -266,7 +272,7 @@ describe("runFlowTest", () => {
         steps: [{ action: "click", target: "text=Save entry" }],
         assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
       },
-      { iframeWaitMs: 10 },
+      { iframeWaitMs: 10, reload: false },
     );
     expect(result).toEqual({
       ran: false,
@@ -292,16 +298,16 @@ describe("runFlowTest", () => {
     const iframe = document.createElement("iframe");
     iframe.id = "preview-iframe";
     document.body.appendChild(iframe);
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
 
     iframe.src = "about:blank";
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
 
     iframe.src = "about:blank#x";
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
 
     iframe.src = "javascript:void(0)";
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
   });
 
   it("reports failed assertion labels and captured console errors", async () => {
@@ -310,10 +316,13 @@ describe("runFlowTest", () => {
     doc.body.innerHTML = '<p data-testid="status">ready</p>';
     (iframe.contentWindow as unknown as { __deskspawn_errors: string[] }).__deskspawn_errors = ["boom"];
 
-    const result = await runFlowTest({
-      steps: [{ action: "click", target: "text=Save entry" }],
-      assertions: [{ label: "missing row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
-    });
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "text=Save entry" }],
+        assertions: [{ label: "missing row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+      },
+      { reload: false },
+    );
 
     expect(result.ran).toBe(true);
     expect(result.passed).toBe(false);
@@ -330,10 +339,13 @@ describe("runFlowTest", () => {
     const clickSpy = vi.fn();
     doc.getElementById("danger")!.addEventListener("click", clickSpy);
 
-    await runFlowTest({
-      steps: [{ action: "click", target: "text=" }],
-      assertions: [{ label: "has button", kind: "count", selector: "#danger", expected: 1 }],
-    });
+    await runFlowTest(
+      {
+        steps: [{ action: "click", target: "text=" }],
+        assertions: [{ label: "has button", kind: "count", selector: "#danger", expected: 1 }],
+      },
+      { reload: false },
+    );
 
     expect(clickSpy).not.toHaveBeenCalled();
   });
@@ -353,10 +365,13 @@ describe("runFlowTest", () => {
     });
     try {
       const result = await Promise.race([
-        runFlowTest({
-          steps: [{ action: "click", target: "#add" }],
-          assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
-        }),
+        runFlowTest(
+          {
+            steps: [{ action: "click", target: "#add" }],
+            assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
+          },
+          { reload: false },
+        ),
         guard,
       ]);
       expect(result.ran).toBe(true);
@@ -373,7 +388,7 @@ describe("runFlowTest", () => {
         steps: [{ action: "click", target: "#add" }],
         assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
       },
-      { iframeWaitMs: 500 },
+      { iframeWaitMs: 500, reload: false },
     );
 
     setTimeout(() => {
@@ -385,5 +400,84 @@ describe("runFlowTest", () => {
     expect(result.ran).toBe(true);
     expect(result.passed).toBe(true);
     expect(getRightPane()).toBe("preview");
+  });
+
+  it("waits for the preview to render before running steps", async () => {
+    const iframe = mountSameOriginIframe();
+    const root = iframe.contentDocument!.getElementById("root")!;
+    root.innerHTML = "";
+
+    setTimeout(() => {
+      root.innerHTML = '<button id="add">Add</button><div data-testid="row">1</div>';
+    }, 40);
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+      },
+      { reload: false, readyTimeoutMs: 1000, renderPollIntervalMs: 20, renderFallbackWaitMs: 10 },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(result.results[0]).toMatchObject({ label: "row", passed: true });
+  });
+
+  it("returns not-run instead of failed when the preview never renders", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"></div><button id="danger">Delete everything</button>';
+    const clickSpy = vi.fn();
+    doc.getElementById("danger")!.addEventListener("click", clickSpy);
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "#danger" }],
+        assertions: [{ label: "no danger", kind: "count", selector: "#danger", expected: 0 }],
+      },
+      { reload: false, readyTimeoutMs: 120, renderPollIntervalMs: 20 },
+    );
+
+    expect(result).toEqual({
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: [FLOW_PREVIEW_NOT_READY_NOTE],
+    });
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
+
+  it("reloads the iframe and waits for its load event before running steps", async () => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "preview-iframe";
+    document.body.appendChild(iframe);
+    Object.defineProperty(iframe, "src", {
+      configurable: true,
+      writable: true,
+      value: `${window.location.origin}/`,
+    });
+    iframe.contentDocument!.body.innerHTML = '<div id="root"><button id="add">Add</button></div>';
+
+    let settled = false;
+    const promise = runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
+      },
+      { readyTimeoutMs: 1000, renderPollIntervalMs: 20 },
+    ).then((result) => {
+      settled = true;
+      return result;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+
+    iframe.dispatchEvent(new Event("load"));
+    const result = await promise;
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
   });
 });

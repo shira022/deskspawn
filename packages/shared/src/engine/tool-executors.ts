@@ -929,6 +929,8 @@ type FlowWindow = Window & {
   MouseEvent: typeof MouseEvent;
 };
 
+export const FLOW_PREVIEW_NOT_READY_NOTE = "preview not ready";
+
 const FLOW_LABEL_SELECTOR =
   'button, a, [role="button"], [role="link"], input[type="submit"], input[type="button"]';
 
@@ -1053,9 +1055,33 @@ function typeIntoTarget(win: FlowWindow, el: Element, value: string): void {
   el.dispatchEvent(new win.Event('change', { bubbles: true }));
 }
 
+interface FlowPreviewOptions {
+  iframeWaitMs?: number;
+  reload?: boolean;
+  readyTimeoutMs?: number;
+  renderPollIntervalMs?: number;
+  renderFallbackWaitMs?: number;
+}
+
+async function preparePreviewDocument(
+  iframe: HTMLIFrameElement,
+  opts: FlowPreviewOptions,
+): Promise<boolean> {
+  if (opts.reload !== false) {
+    const reloadResult = await reloadPreviewIframe(iframe);
+    if (reloadResult === "timeout") return false;
+  }
+  return waitForRenderedRoot(
+    iframe,
+    opts.readyTimeoutMs ?? 8000,
+    opts.renderPollIntervalMs ?? 250,
+    opts.renderFallbackWaitMs ?? 2000,
+  );
+}
+
 export async function runFlowTest(
   input: FlowTestInput,
-  options?: { iframeWaitMs?: number },
+  options?: FlowPreviewOptions,
 ): Promise<FlowTestResult> {
   const unavailable: FlowTestResult = {
     ran: false,
@@ -1063,6 +1089,13 @@ export async function runFlowTest(
     results: [],
     failures: [],
     notes: [FLOW_IFRAME_UNAVAILABLE_NOTE],
+  };
+  const notReady: FlowTestResult = {
+    ran: false,
+    passed: false,
+    results: [],
+    failures: [],
+    notes: [FLOW_PREVIEW_NOT_READY_NOTE],
   };
 
   const iframe = await waitForPreviewIframe(options?.iframeWaitMs ?? 3000);
@@ -1081,8 +1114,18 @@ export async function runFlowTest(
   const sameOrigin = parsed.origin === window.location.origin;
 
   const desktop = isDesktopEnv();
+  if (!sameOrigin && !desktop) return unavailable;
+
+  const ready = await preparePreviewDocument(iframe, {
+    reload: options?.reload,
+    readyTimeoutMs: options?.readyTimeoutMs,
+    renderPollIntervalMs: options?.renderPollIntervalMs,
+    renderFallbackWaitMs: options?.renderFallbackWaitMs,
+  });
+  if (!ready) return notReady;
+
   if (!sameOrigin) {
-    return desktop ? runFlowTestViaPostMessage(iframe, input) : unavailable;
+    return runFlowTestViaPostMessage(iframe, input);
   }
 
   let win: FlowWindow | null;
@@ -1236,7 +1279,7 @@ async function waitForRenderedRoot(
   timeoutMs: number,
   intervalMs: number,
   crossOriginFallbackMs: number,
-): Promise<void> {
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     let doc: Document | null;
@@ -1252,10 +1295,10 @@ async function waitForRenderedRoot(
       while (Date.now() < fallbackDeadline) {
         await delay(Math.min(intervalMs, fallbackDeadline - Date.now()));
       }
-      return;
+      return true;
     }
-    if (isPreviewRendered(doc)) return;
-    if (Date.now() >= deadline) return; // 上限で打ち切り（描画されないまま撮影）
+    if (isPreviewRendered(doc)) return true;
+    if (Date.now() >= deadline) return false; // 上限で打ち切り（描画されないまま撮影）
     await delay(intervalMs);
   }
 }

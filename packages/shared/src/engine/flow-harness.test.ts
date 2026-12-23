@@ -79,12 +79,17 @@ function dispatchReply(
 }
 
 async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 8; i++) await Promise.resolve();
 }
 
 function setDesktopEnv(value: boolean): void {
   (window as unknown as { __DESKSPAWN_DESKTOP__?: boolean }).__DESKSPAWN_DESKTOP__ = value;
+}
+
+function renderPreviewRoot(iframe: HTMLIFrameElement): void {
+  const doc = document.implementation.createHTMLDocument("preview");
+  doc.body.innerHTML = '<div id="root"><div>ready</div></div>';
+  Object.defineProperty(iframe, "contentDocument", { configurable: true, value: doc });
 }
 
 describe("runFlowTestViaPostMessage", () => {
@@ -545,9 +550,10 @@ describe("runFlowTest with a cross-origin preview iframe", () => {
 
   it("delegates through postMessage instead of returning unavailable", async () => {
     const iframe = mountIframe();
+    renderPreviewRoot(iframe);
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
-    const promise = runFlowTest(input);
+    const promise = runFlowTest(input, { reload: false });
     await flushMicrotasks();
     expect(postSpy).toHaveBeenCalled();
     const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
@@ -576,12 +582,16 @@ describe("runFlowTest with a cross-origin preview iframe", () => {
 
   it("never posts to the child window for a same-origin iframe", async () => {
     const iframe = mountIframe(`${window.location.origin}/`);
+    renderPreviewRoot(iframe);
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
-    const result = await runFlowTest({
-      steps: [{ action: "click", target: "#add" }],
-      assertions: [{ label: "not blank", kind: "not-blank" }],
-    });
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "not blank", kind: "not-blank" }],
+      },
+      { reload: false },
+    );
     expect(result.ran).toBe(true);
     expect(postSpy).not.toHaveBeenCalled();
   });
