@@ -54,7 +54,7 @@ let workspaceDevActualPort = WORKSPACE_DEV_PORT;
  */
 function resolveBunPath(): string | null {
   const fromEnv = process.env.BUN_PATH;
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return fs.existsSync(fromEnv) ? fromEnv : null;
 
   try {
     const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
@@ -94,11 +94,12 @@ function resolveBunPath(): string | null {
 }
 
 /** Bun が見つからない場合の共通エラー（エラー文字列に絶対パスは含めない）。 */
+const BUN_NOT_FOUND_MESSAGE =
+  '[sidecar] Bun 実行ファイルが見つかりません。BUN_PATH 環境変数で bun のパスを指定するか、' +
+    'bun を PATH に追加して再試行してください。';
+
 function bunNotFoundError(): Error {
-  return new Error(
-    '[sidecar] Bun 実行ファイルが見つかりません。BUN_PATH 環境変数で bun のパスを指定するか、' +
-      'bun を PATH に追加して再試行してください。',
-  );
+  return new Error(BUN_NOT_FOUND_MESSAGE);
 }
 
 // ── セキュリティ検証ヘルパー（監査 2026-08-28）────────────────────────────────
@@ -1045,22 +1046,49 @@ function killProcessTree(pid: number) {
   }
 }
 
+/** Parse and validate a PID before any kill; never return our own or an invalid PID. */
+function safeKillPid(raw: string | number, label: string): number | null {
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) {
+    console.warn(`[${label}] Skipping unparseable PID`);
+    return null;
+  }
+  const pid = Number(text);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) {
+    console.warn(`[${label}] Skipping unsafe PID ${pid}`);
+    return null;
+  }
+  return pid;
+}
+
 /** ポートを掴むプロセスを特定してツリーごと殺す。 */
 function killPortOwner(port: number, label: string) {
+  // Unit tests must never kill a developer's real listeners; require an explicit opt-in.
+  if (process.env.VITEST && process.env.DESKSPAWN_ALLOW_PORT_KILL !== '1') return;
   if (process.platform !== 'win32') {
     try {
-      const pid = execSync(`lsof -nP -tiTCP:${port} -sTCP:LISTEN 2>/dev/null`, { encoding: 'utf-8', timeout: 3000 }).trim();
-      if (pid) {
+      const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
+        encoding: 'utf-8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      for (const line of out.split(/\r?\n/)) {
+        const raw = line.trim();
+        if (!raw) continue;
+        const pid = safeKillPid(raw, label);
+        if (pid === null) continue;
         console.log(`[${label}] Killing orphan PID ${pid} holding port ${port}...`);
-        execSync(`kill -9 ${pid} 2>/dev/null`, { timeout: 3000 });
+        execFileSync('kill', ['-9', String(pid)], { timeout: 3000, stdio: 'ignore' });
       }
     } catch { /* no orphan */ }
     return;
   }
   try {
     // -p tcp を付けると [::1] (IPv6) の LISTENING 行が出力されない → 付けない
-    const out = execSync('netstat -ano', { encoding: 'utf-8', timeout: 5000 });
-    for (const pid of findListeningPids(out, [port])) {
+    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf-8', timeout: 5000 });
+    for (const rawPid of findListeningPids(out, [port])) {
+      const pid = safeKillPid(rawPid, label);
+      if (pid === null) continue;
       console.log(`[${label}] Killing orphan PID ${pid} holding port ${port}...`);
       killProcessTree(pid);
     }
@@ -1075,14 +1103,18 @@ function killPortOwner(port: number, label: string) {
  * 他アプリが同じポート帯を使っている場合は巻き込まれる可能性がある。
  */
 function killPortOwnersInBand(startPort: number, count: number, label: string) {
+  // Unit tests must never kill a developer's real listeners; require an explicit opt-in.
+  if (process.env.VITEST && process.env.DESKSPAWN_ALLOW_PORT_KILL !== '1') return;
   if (process.platform !== 'win32') {
     for (let p = startPort; p < startPort + count; p++) killPortOwner(p, label);
     return;
   }
   try {
-    const out = execSync('netstat -ano', { encoding: 'utf-8', timeout: 5000 });
+    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf-8', timeout: 5000 });
     const ports = Array.from({ length: count }, (_, i) => startPort + i);
-    for (const pid of findListeningPids(out, ports)) {
+    for (const rawPid of findListeningPids(out, ports)) {
+      const pid = safeKillPid(rawPid, label);
+      if (pid === null) continue;
       console.log(`[${label}] Killing orphan PID ${pid} holding dev port...`);
       killProcessTree(pid);
     }
@@ -1132,25 +1164,73 @@ function killOrphanDevServer() {
 
 const API_DESIRED_PORT = 4174;
 const API_MAX_FALLBACK = 10;
+const API_RESTART_BUDGET_MS = 12_000;
 let apiProcess: ReturnType<typeof spawn> | null = null;
 let apiActualPort = API_DESIRED_PORT;
 let apiReady = false;
 let apiEntryHash: string | null = null;
+let apiRunningDir: string | null = null;
+// Dir of the app currently shown in the preview pane: set by /api/preview/start,
+// cleared only by /api/preview/stop; ensureApiServerFresh ignores syncs for other dirs.
+let activePreviewDir: string | null = null;
+let apiRestartInFlight: Promise<ApiFreshnessResult> | null = null;
 
-/** sha256 of the app's src/server.ts, or null when the file does not exist. */
-export function serverEntryHash(dir: string): string | null {
+export type ServerEntryHash =
+  | { state: 'ok'; hash: string }
+  | { state: 'missing' }
+  | { state: 'error'; message: string };
+
+export interface ApiFreshnessResult {
+  apiChanged: boolean;
+  restarted: boolean;
+  stopped: boolean;
+  apiPort: number;
+  apiError?: string;
+  ignored?: boolean;
+}
+
+/** Inspect src/server.ts once and return a sha256 hash or a typed failure. */
+export function serverEntryHash(dir: string): ServerEntryHash {
+  const entry = path.join(dir, 'src', 'server.ts');
+  let stats: fs.Stats;
   try {
-    const entry = path.join(dir, 'src', 'server.ts');
-    if (!fs.existsSync(entry)) return null;
-    return createHash('sha256').update(fs.readFileSync(entry)).digest('hex');
-  } catch {
-    return null;
+    stats = fs.lstatSync(entry);
+  } catch (e: any) {
+    if (e?.code === 'ENOENT') return { state: 'missing' };
+    return { state: 'error', message: `Failed to inspect src/server.ts: ${e?.code || 'unknown error'}` };
+  }
+  if (stats.isSymbolicLink()) return { state: 'error', message: 'src/server.ts is a symlink' };
+  if (!stats.isFile()) return { state: 'error', message: 'src/server.ts is not a regular file' };
+  if (stats.size > 2 * 1024 * 1024) {
+    return { state: 'error', message: 'src/server.ts exceeds 2 MiB' };
+  }
+  try {
+    return { state: 'ok', hash: createHash('sha256').update(fs.readFileSync(entry)).digest('hex') };
+  } catch (e: any) {
+    return { state: 'error', message: `Failed to read src/server.ts: ${e?.code || 'unknown error'}` };
   }
 }
 
-/** True when the on-disk backend entry differs from the hash the running process was started with. */
-export function shouldRestartApiServer(dir: string, startedHash: string | null): boolean {
-  return serverEntryHash(dir) !== startedHash;
+/** Pure planner: decide whether the tracked API server must stop, start, or stay as-is. */
+export function planApiServerAction(input: {
+  dir: string;
+  entry: ServerEntryHash;
+  runningDir: string | null;
+  runningHash: string | null;
+  alive: boolean;
+}): 'none' | 'stop' | 'start' {
+  if (input.entry.state === 'error') return 'none';
+  if (input.entry.state === 'missing') {
+    return input.alive || input.runningDir !== null ? 'stop' : 'none';
+  }
+  if (
+    !input.alive ||
+    input.runningDir !== input.dir ||
+    input.runningHash !== input.entry.hash
+  ) {
+    return 'start';
+  }
+  return 'none';
 }
 
 function stopApiServer() {
@@ -1158,24 +1238,25 @@ function stopApiServer() {
     console.log('[apiserver] Stopping API server (tree kill)...');
     killProcessTree(apiProcess.pid);
   }
-  // 旧残骸がAPIポート帯を掴んだままにならないよう一括掃除（4174〜4184）
-  killPortOwnersInBand(API_DESIRED_PORT, API_MAX_FALLBACK + 1, 'apiserver');
   apiProcess = null;
   apiReady = false;
   apiEntryHash = null;
+  apiRunningDir = null;
+  apiActualPort = 0;
 }
 
-/** Patch vite.config.ts's /api proxy target to the actual API port. */
+/** Patch vite.config.ts's /api proxy target to the actual API port, only when it changes. */
 function patchViteConfigApiProxy(dir: string, apiPort: number) {
   const viteConfigPath = path.join(dir, 'vite.config.ts');
   if (!fs.existsSync(viteConfigPath)) return;
-  let config = fs.readFileSync(viteConfigPath, 'utf-8');
+  const config = fs.readFileSync(viteConfigPath, 'utf-8');
   // Replace any localhost:port in the proxy target block with the real port.
-  config = config.replace(
+  const updated = config.replace(
     /(target:\s*"http:\/\/localhost:)\d+(")/,
     `$1${apiPort}$2`,
   );
-  fs.writeFileSync(viteConfigPath, config, 'utf-8');
+  if (updated === config) return;
+  fs.writeFileSync(viteConfigPath, updated, 'utf-8');
   console.log(`[apiserver] vite proxy patched to http://localhost:${apiPort}`);
 }
 
@@ -1184,18 +1265,30 @@ function patchViteConfigApiProxy(dir: string, apiPort: number) {
  * fallback: try 4174..4174+10, detect the actual port via HTTP polling.
  * Returns the actual port or 0 on failure.
  */
-async function startApiServer(dir: string): Promise<number> {
+async function startApiServer(
+  dir: string,
+  startedHash?: string,
+  opts?: { sweepBand?: boolean },
+): Promise<number> {
   stopApiServer();
-  const serverTs = path.join(dir, 'src', 'server.ts');
-  if (!fs.existsSync(serverTs)) {
-    // Plain web template (no backend) — nothing to start.
-    return 0;
+  if (opts?.sweepBand === true) {
+    killPortOwnersInBand(API_DESIRED_PORT, API_MAX_FALLBACK + 1, 'apiserver');
   }
+  const preSpawnHash =
+    startedHash ??
+    (() => {
+      const entry = serverEntryHash(dir);
+      return entry.state === 'ok' ? entry.hash : null;
+    })();
+  if (preSpawnHash === null) return 0;
 
   const bun = resolveBunPath();
   if (!bun) throw bunNotFoundError();
 
+  const budgetStart = Date.now();
   for (let attempt = 0; attempt <= API_MAX_FALLBACK; attempt++) {
+    const remainingBudgetMs = API_RESTART_BUDGET_MS - (Date.now() - budgetStart);
+    if (remainingBudgetMs <= 0) break;
     const port = API_DESIRED_PORT + attempt;
     console.log(`[apiserver] Starting API server on port ${port}...`);
     const child = spawn(bun, ['src/server.ts'], {
@@ -1216,10 +1309,18 @@ async function startApiServer(dir: string): Promise<number> {
         return;
       }
     });
+    child.on('error', (err) => {
+      console.error(`[apiserver] Failed to start child: ${err.message}`);
+      childAlive = false;
+    });
     child.on('exit', (code) => {
       childAlive = false;
       if (apiProcess === child) {
         console.log(`[apiserver] Exited with code ${code}`);
+        apiProcess = null;
+        apiEntryHash = null;
+        apiRunningDir = null;
+        apiActualPort = 0;
         apiReady = false;
       }
     });
@@ -1227,12 +1328,16 @@ async function startApiServer(dir: string): Promise<number> {
     // 子が死んだポート（EADDRINUSE等）は残骸扱いせず採用しない。
     // 旧API残骸が応答しても childAlive=false なら次へ進む。
     const exited = new Promise<boolean>((resolve) => child.once('exit', () => resolve(false)));
-    const ready = await Promise.race([waitForApiPort(port, 5000), exited]);
+    const ready = await Promise.race([
+      waitForApiPort(port, Math.min(3000, remainingBudgetMs)),
+      exited,
+    ]);
     if (ready && childAlive) {
       apiProcess = child;
       apiActualPort = port;
       apiReady = true;
-      apiEntryHash = serverEntryHash(dir);
+      apiEntryHash = preSpawnHash;
+      apiRunningDir = path.resolve(dir);
       console.log(`[apiserver] API server ready at http://localhost:${port}`);
       patchViteConfigApiProxy(dir, port);
       return port;
@@ -1249,24 +1354,59 @@ async function startApiServer(dir: string): Promise<number> {
  * Restart the generated app's API server when src/server.ts changed on disk.
  * Best effort: a failed restart is reported in the result instead of throwing.
  */
-export async function ensureApiServerFresh(dir: string): Promise<{
-  apiChanged: boolean;
-  restarted: boolean;
-  apiPort: number;
-  apiError?: string;
-}> {
-  const changed = shouldRestartApiServer(dir, apiEntryHash);
-  if (!changed) return { apiChanged: false, restarted: false, apiPort: apiActualPort };
-  if (serverEntryHash(dir) === null) {
-    stopApiServer();
-    return { apiChanged: true, restarted: true, apiPort: 0 };
-  }
-  try {
-    const port = await startApiServer(dir);
-    return { apiChanged: true, restarted: port > 0, apiPort: port };
-  } catch (e: any) {
-    return { apiChanged: true, restarted: false, apiPort: apiActualPort, apiError: e?.message || String(e) };
-  }
+export async function ensureApiServerFresh(dir: string): Promise<ApiFreshnessResult> {
+  if (apiRestartInFlight) return apiRestartInFlight;
+  const inflight = (async (): Promise<ApiFreshnessResult> => {
+    const resolvedDir = path.resolve(dir);
+    if (activePreviewDir !== null && resolvedDir !== activePreviewDir) {
+      return {
+        apiChanged: false,
+        restarted: false,
+        stopped: false,
+        apiPort: apiActualPort,
+        ignored: true,
+      };
+    }
+    const entry = serverEntryHash(dir);
+    const action = planApiServerAction({
+      dir: resolvedDir,
+      entry,
+      runningDir: apiRunningDir,
+      runningHash: apiEntryHash,
+      alive: apiReady && apiProcess !== null,
+    });
+    if (action === 'none') {
+      return { apiChanged: false, restarted: false, stopped: false, apiPort: apiActualPort };
+    }
+    if (action === 'stop') {
+      stopApiServer();
+      return { apiChanged: true, restarted: false, stopped: true, apiPort: 0 };
+    }
+    try {
+      const port = await startApiServer(dir, entry.state === 'ok' ? entry.hash : undefined);
+      if (port === 0) {
+        return {
+          apiChanged: true,
+          restarted: false,
+          stopped: false,
+          apiPort: 0,
+          apiError: 'API server restart failed',
+        };
+      }
+      return { apiChanged: true, restarted: true, stopped: false, apiPort: port };
+    } catch (e: any) {
+      console.error('[apiserver] Failed to restart API server:', e);
+      const apiError =
+        e instanceof Error && e.message === BUN_NOT_FOUND_MESSAGE
+          ? BUN_NOT_FOUND_MESSAGE
+          : 'API server restart failed';
+      return { apiChanged: true, restarted: false, stopped: false, apiPort: 0, apiError };
+    }
+  })().finally(() => {
+    if (apiRestartInFlight === inflight) apiRestartInFlight = null;
+  });
+  apiRestartInFlight = inflight;
+  return inflight;
 }
 
 /** Poll http://localhost:<port>/api/health until ready or timeout. */
@@ -2468,7 +2608,8 @@ app.post('/api/preview/start', async (req, res) => {
     await installDeps(dir);
     // フルスタック生成アプリ（ADR-010）: Hono API を先に起動し、
     // 実ポートを vite.config.ts の /api proxy にパッチしてから vite を起動。
-    await startApiServer(dir);
+    await apiRestartInFlight?.catch(() => undefined);
+    await startApiServer(dir, undefined, { sweepBand: true });
     await startWorkspaceDevServer(dir);
 
     const ready = await waitForDevServer(30_000);
@@ -2476,6 +2617,7 @@ app.post('/api/preview/start', async (req, res) => {
       res.status(500).json({ error: 'Dev server did not start within 30s' });
       return;
     }
+    activePreviewDir = path.resolve(dir);
     const url = `http://localhost:${workspaceDevActualPort}`;
     console.log(`[preview] Ready at ${url}`);
     res.json({ url, port: workspaceDevActualPort, apiPort: apiActualPort });
@@ -2513,8 +2655,10 @@ app.post('/api/preview/sync', async (req, res) => {
         desktopDirect: true,
         apiChanged: api.apiChanged,
         apiRestarted: api.restarted,
+        apiStopped: api.stopped,
         apiPort: api.apiPort,
         ...(api.apiError ? { apiError: api.apiError } : {}),
+        ...(api.ignored ? { apiIgnored: true } : {}),
       });
       return;
     }
@@ -2550,8 +2694,10 @@ app.post('/api/preview/sync', async (req, res) => {
       synced: Object.keys(files).length,
       apiChanged: api.apiChanged,
       apiRestarted: api.restarted,
+      apiStopped: api.stopped,
       apiPort: api.apiPort,
       ...(api.apiError ? { apiError: api.apiError } : {}),
+      ...(api.ignored ? { apiIgnored: true } : {}),
     });
   } catch (e: any) {
     res.status(500).json({ error: e.message || String(e) });
@@ -2562,6 +2708,7 @@ app.post('/api/preview/sync', async (req, res) => {
 app.post('/api/preview/stop', (_req, res) => {
   stopWorkspaceDevServer();
   stopApiServer();
+  activePreviewDir = null;
   res.json({ stopped: true });
 });
 

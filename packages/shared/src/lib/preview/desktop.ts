@@ -234,8 +234,18 @@ export class DesktopPreviewManager {
         signal: AbortSignal.timeout(15000),
       });
       const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        this.addLog(`Preview sync failed (${res.status})`);
+        return;
+      }
       if (data && data.apiRestarted === true) {
         this.addLog("API server restarted after src/server.ts changed");
+      }
+      if (data && data.apiStopped === true) {
+        this.addLog("API server stopped");
+      }
+      if (data && typeof data.apiError === "string" && data.apiError) {
+        this.addLog(`Preview sync: ${data.apiError}`);
       }
     } catch {
       // A re-patch or restart failure must not block the preview.
