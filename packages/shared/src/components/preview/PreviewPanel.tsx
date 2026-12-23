@@ -394,18 +394,19 @@ export function PreviewPanel() {
   // エラーオーバーレイスクリプト（_createErrorOverlayScript）が代替する。
 
   // 手動リロード
-  const handleReload = useCallback(() => {
+  const handleReload = useCallback(async () => {
     if (!currentAppId) return;
     setError(null);
-    // iframe のリロード
+    try {
+      await previewManager.syncAndReload(currentAppId);
+    } catch (e: any) {
+      setError(e.message || String(e));
+      return;
+    }
     const iframe = document.getElementById("preview-iframe") as HTMLIFrameElement | null;
     if (iframe && previewUrl) {
       iframe.src = previewUrl;
     }
-    // コンテナ再同期
-    previewManager.syncAndReload(currentAppId).catch((e: any) => {
-      setError(e.message || String(e));
-    });
   }, [currentAppId, previewUrl]);
 
   // デスクトップ: プレビューURL からポートを抽出（Local :port バッジ用）

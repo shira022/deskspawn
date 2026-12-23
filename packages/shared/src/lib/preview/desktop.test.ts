@@ -355,18 +355,33 @@ describe("DesktopPreviewManager syncAndReload()", () => {
     expect(JSON.parse(String(syncCalls[0][1]?.body))).toEqual({ appId: "app-1" });
     expect(syncStates.length).toBeGreaterThan(1);
     expect(syncStates[syncStates.length - 1].status).toBe("ready");
+    expect(
+      syncStates[syncStates.length - 1].logs.some((l) =>
+        l.includes("Preview sync failed (network/timeout)"),
+      ),
+    ).toBe(true);
   });
 
-  it("does not wait for a stalled /api/preview/sync before reporting ready", async () => {
+  it("waits for the /api/preview/sync fetch to settle before resolving", async () => {
     const manager = new DesktopPreviewManager();
     await bootReady(manager, "app-1");
     const syncStates: PreviewState[] = [];
     manager.onStateChange((s) => syncStates.push(s));
 
-    vi.mocked(sidecarFetch).mockReturnValue(new Promise<Response>(() => {}));
-    await manager.syncAndReload("app-1");
+    let resolveSync!: (r: Response) => void;
+    const syncPromise = new Promise<Response>((resolve) => {
+      resolveSync = resolve;
+    });
+    vi.mocked(sidecarFetch).mockReturnValue(syncPromise);
 
+    let settled = false;
+    const reloadPromise = manager.syncAndReload("app-1").then(() => { settled = true; });
     expect(vi.mocked(sidecarFetch).mock.calls[0][0]).toBe("/api/preview/sync");
+    expect(settled).toBe(false);
+
+    resolveSync(jsonResponse(200, { synced: 0, desktopDirect: true }));
+    await reloadPromise;
+    expect(settled).toBe(true);
     expect(syncStates[syncStates.length - 1].status).toBe("ready");
   });
 
@@ -477,21 +492,23 @@ describe("DesktopPreviewManager sync responses", () => {
     vi.clearAllMocks();
   }
 
-  it("logs a non-OK sync response (500) without rejecting syncForErrors or syncAndReload", async () => {
+  it("logs a non-OK sync response (500) and its error without rejecting syncForErrors or syncAndReload", async () => {
     const manager = new DesktopPreviewManager();
     await bootReady(manager, "app-1");
     const states = trackState(manager);
 
     vi.mocked(sidecarFetch).mockResolvedValue(jsonResponse(500, { error: "boom" }));
     await expect(manager.syncForErrors("app-1")).resolves.toBeUndefined();
-    expect(states[states.length - 1].logs.some((l) => l.includes("Preview sync failed (500)"))).toBe(true);
+    expect(
+      states[states.length - 1].logs.some((l) =>
+        l.includes("Preview sync failed (500)") && l.includes("boom"),
+      ),
+    ).toBe(true);
 
     await expect(manager.syncAndReload("app-1")).resolves.toBeUndefined();
-    await vi.waitFor(() => {
-      expect(
-        states[states.length - 1].logs.filter((l) => l.includes("Preview sync failed (500)")),
-      ).toHaveLength(2);
-    });
+    expect(
+      states[states.length - 1].logs.filter((l) => l.includes("Preview sync failed (500)")),
+    ).toHaveLength(2);
     expect(states[states.length - 1].status).toBe("ready");
   });
 
@@ -510,11 +527,34 @@ describe("DesktopPreviewManager sync responses", () => {
     expect(logs.some((l) => l.includes("Preview sync: API server restart failed"))).toBe(true);
   });
 
-  it("does not reject syncForErrors when sidecarFetch rejects", async () => {
+  it("logs apiIgnored when the sync targets a non-active preview", async () => {
     const manager = new DesktopPreviewManager();
     await bootReady(manager, "app-1");
+    const states = trackState(manager);
+
+    vi.mocked(sidecarFetch).mockResolvedValueOnce(
+      jsonResponse(200, { apiIgnored: true, apiChanged: false }),
+    );
+    await manager.syncForErrors("app-1");
+
+    expect(
+      states[states.length - 1].logs.some((l) =>
+        l.includes("Preview sync ignored (not the active preview)"),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not reject syncForErrors when sidecarFetch rejects and logs the failure", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const states = trackState(manager);
 
     vi.mocked(sidecarFetch).mockRejectedValueOnce(new Error("sidecar unreachable"));
     await expect(manager.syncForErrors("app-1")).resolves.toBeUndefined();
+    expect(
+      states[states.length - 1].logs.some((l) =>
+        l.includes("Preview sync failed (network/timeout)"),
+      ),
+    ).toBe(true);
   });
 });

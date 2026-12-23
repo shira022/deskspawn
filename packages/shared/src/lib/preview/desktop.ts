@@ -235,7 +235,13 @@ export class DesktopPreviewManager {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        this.addLog(`Preview sync failed (${res.status})`);
+        const detail =
+          data && typeof data.error === "string" && data.error ? `: ${data.error}` : "";
+        this.addLog(`Preview sync failed (${res.status})${detail}`);
+        return;
+      }
+      if (data && data.apiIgnored === true) {
+        this.addLog("Preview sync ignored (not the active preview)");
         return;
       }
       if (data && data.apiRestarted === true) {
@@ -248,7 +254,7 @@ export class DesktopPreviewManager {
         this.addLog(`Preview sync: ${data.apiError}`);
       }
     } catch {
-      // A re-patch or restart failure must not block the preview.
+      this.addLog("Preview sync failed (network/timeout)");
     }
   }
 
@@ -256,11 +262,11 @@ export class DesktopPreviewManager {
   async syncAndReload(appId: string): Promise<void> {
     if (this._appId !== appId) {
       await this.boot(appId);
-      void this.syncForFlowHarness(appId);
+      await this.syncForFlowHarness(appId);
       return;
     }
-    void this.syncForFlowHarness(appId);
     this.setState({ status: "ready" });
+    await this.syncForFlowHarness(appId);
   }
 
   /** Await the sync before error checks / visual_qa so a restarted API server serves the new routes. */
