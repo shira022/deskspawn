@@ -131,9 +131,12 @@ export const takeScreenshotTool = tool({
   }),
 });
 
+export const FLOW_STEP_ACTIONS = ['click', 'type', 'select'] as const;
+export type FlowStepAction = (typeof FLOW_STEP_ACTIONS)[number];
+
 const FlowStepSchema = z.object({
   action: z
-    .enum(['click', 'type', 'select'])
+    .enum(FLOW_STEP_ACTIONS)
     .describe('clicking a button/link, typing into an input/textarea, or choosing an option on a <select>'),
   target: z.string().describe('CSS selector, or "text=<visible text>" for a button/link by label'),
   value: z

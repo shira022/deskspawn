@@ -511,6 +511,175 @@ describe("runFlowTest", () => {
     expect(optionClicks).toBe(0);
   });
 
+  it("selects an option inside an optgroup and fires change", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <optgroup label="Meals"><option value="food">Food</option></optgroup>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const events: string[] = [];
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+        assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("food");
+    expect(events).toContain("change");
+    expect(result.notes).toEqual([]);
+  });
+
+  it("notes a disabled option without changing the select value", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <option value="food" disabled>Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const target = 'select[name="category"] option[value="food"]';
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target, value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("");
+    expect(result.notes).toContain(`flow target disabled: ${target}`);
+  });
+
+  it("notes an option inside a disabled optgroup without changing the select value", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <optgroup label="Meals" disabled><option value="food">Food</option></optgroup>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const target = 'option[value="food"]';
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target, value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("");
+    expect(result.notes).toContain(`flow target disabled: ${target}`);
+  });
+
+  it("notes a disabled select without changing the select value", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" disabled>
+          <option value="">--</option>
+          <option value="food">Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("");
+    expect(result.notes).toContain("flow target disabled: select[name=\"category\"]");
+  });
+
+  it("notes a detached option with no owning select without throwing", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"><option id="detached" value="food">Food</option></div>';
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: "#detached", value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.notes).toContain("flow target has no owning select: #detached");
+  });
+
+  it("notes a select action on a non-select element", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"><button id="danger">Delete</button></div>';
+    let clicks = 0;
+    doc.getElementById("danger")!.addEventListener("click", () => { clicks++; });
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: "#danger", value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(clicks).toBe(0);
+    expect(result.notes).toContain("flow select target is not a <select> or <option>: #danger");
+  });
+
+  it("notes an unknown option value and keeps the previous selection", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <option value="food" selected>Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    expect(select.value).toBe("food");
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "bogus" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("food");
+    expect(result.notes).toContain("flow select option not found: bogus");
+  });
+
   it("still clicks buttons and types into inputs normally", async () => {
     const iframe = mountSameOriginIframe();
     const doc = iframe.contentDocument!;
