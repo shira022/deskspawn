@@ -1104,7 +1104,7 @@ function applySelectValue(win: FlowWindow, el: Element, value: string | undefine
   if (tag === 'select') {
     const select = el as HTMLSelectElement;
     if (select.disabled === true) return "disabled";
-    if (typeof value === 'string' && value !== '') {
+    if (value !== undefined) {
       if (!hasEnabledOption(select, value)) return "option-not-found";
       typeIntoTarget(win, select, value);
       return "applied";
@@ -1126,7 +1126,7 @@ function applySelectValue(win: FlowWindow, el: Element, value: string | undefine
       return "disabled";
     }
     if (!select) return "no-owner-select";
-    const resolved = value === undefined || value === '' ? option.value : value;
+    const resolved = value === undefined ? option.value : value;
     if (!hasEnabledOption(select as HTMLSelectElement, resolved)) return "option-not-found";
     typeIntoTarget(win, select, resolved);
     return "applied";

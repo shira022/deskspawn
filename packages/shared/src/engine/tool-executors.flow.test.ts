@@ -479,6 +479,36 @@ describe("runFlowTest", () => {
     expect(events).toContain("change");
   });
 
+  it("select action honours an explicit empty value for a placeholder option", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" data-testid="category">
+          <option value="">選択してください</option>
+          <option value="food" selected>食費</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    expect(select.value).toBe("food");
+    const events: string[] = [];
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "" }],
+        assertions: [{ label: "category cleared", kind: "not-blank", selector: 'select[name="category"]', expected: false }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("");
+    expect(events).toContain("change");
+    expect(result.notes).toEqual([]);
+  });
+
   it("repairs a legacy click on an option by selecting the owning select", async () => {
     const iframe = mountSameOriginIframe();
     const doc = iframe.contentDocument!;

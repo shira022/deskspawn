@@ -69,12 +69,12 @@ bound the cost (`verifier` 15, `visual_qa` 5).
    job on the operator's own machine against the installed app. Nothing in this repository should
    schedule it, and CI must not gain a real-API job for it.
 
-   **Amendment (2026-12-24, issue #292).** `steps[].action` now also accepts `select`:
-   the target is a `<select>` (or an `<option>`) and `value` is the option's `value`
-   attribute. For compatibility, a `click` whose selector resolves to an `<option>`
-   selects that option on its owning `<select>` instead of dispatching a click. The
-   validation limits, the fixed-script policy and the not-run/failed rules above are
-   unchanged.
+**Amendment (2026-12-24, issue #292).** `steps[].action` now also accepts `select`:
+the target is a `<select>` (or an `<option>`) and `value` is the option's `value`
+attribute. For compatibility, a `click` whose selector resolves to an `<option>`
+selects that option on its owning `<select>` instead of dispatching a click. The
+validation limits, the fixed-script policy and the not-run/failed rules above are
+unchanged.
 
 ## Consequences
 

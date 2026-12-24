@@ -711,7 +711,7 @@ function createHarness(
     get value(): string { return this._value; }
     set value(v: string) {
       if (this.options && !this.options.some((o) => o.value === v && o.disabled !== true)) {
-        if (v === "") this._value = "";
+        this._value = "";
         return;
       }
       this._value = v;
@@ -956,7 +956,11 @@ describe("FLOW_HARNESS_SCRIPT", () => {
   });
 
   it("select action sets a select's value and fires input and change", async () => {
-    const select = fakeElement("select", { attrs: { name: "category" }, value: "" });
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food" }],
+    });
     const events: string[] = [];
     select.addEventListener("input", () => { events.push("input"); });
     select.addEventListener("change", () => { events.push("change"); });
@@ -974,7 +978,11 @@ describe("FLOW_HARNESS_SCRIPT", () => {
   });
 
   it("repairs a legacy click on an option by selecting the owner select without clicking the option", async () => {
-    const select = fakeElement("select", { attrs: { name: "category" }, value: "" });
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food" }],
+    });
     const option = fakeElement("option", {
       attrs: { value: "food" },
       value: "food",
@@ -1024,6 +1032,35 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     expect(select.value).toBe("food");
     expect(events).toEqual(["change"]);
     expect(reply).toMatchObject({ id: "optgroup-option", ran: true, passed: true, notes: [] });
+  });
+
+  it("notes an option inside a disabled optgroup without changing the value", async () => {
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food" }],
+    });
+    const optgroup = fakeElement("optgroup", {
+      attrs: { label: "Meals" },
+      disabled: true,
+      parentElement: select,
+    });
+    const optionTarget = 'option[value="food"]';
+    const option = fakeElement("option", {
+      attrs: { value: "food" },
+      value: "food",
+      parentElement: optgroup,
+    });
+    const h = createHarness([select, optgroup, option]);
+
+    h.emit(req("disabled-optgroup-option", {
+      steps: [{ action: "select", target: optionTarget, value: "food" }],
+      assertions: [{ label: "root present", kind: "not-blank" }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(select.value).toBe("");
+    expect(reply.notes).toContain(`flow target disabled: ${optionTarget}`);
   });
 
   it("notes a disabled option and a disabled select without changing the value", async () => {

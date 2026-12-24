@@ -277,7 +277,7 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
 
   function hasEnabledOption(select, value) {
     var options = select.options;
-    if (!options) return true;
+    if (!options) return false;
     for (var i = 0; i < options.length; i++) {
       if (options[i].value === value && !optionDisabled(options[i])) return true;
     }
@@ -306,7 +306,7 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
     var tag = el.tagName.toLowerCase();
     if (tag === 'select') {
       if (el.disabled === true) return 'disabled';
-      if (value !== undefined && value !== '') {
+      if (value !== undefined) {
         if (!hasEnabledOption(el, value)) return 'option-not-found';
         typeIntoTarget(win, el, value);
         return 'applied';
@@ -320,7 +320,7 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
       var select = findSelectOwner(el);
       if (optionDisabled(el) || (select && select.disabled === true)) return 'disabled';
       if (!select) return 'no-owner-select';
-      var resolved = (value === undefined || value === '') ? el.value : value;
+      var resolved = value === undefined ? el.value : value;
       if (!hasEnabledOption(select, resolved)) return 'option-not-found';
       typeIntoTarget(win, select, resolved);
       return 'applied';
