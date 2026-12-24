@@ -1060,6 +1060,24 @@ function typeIntoTarget(win: FlowWindow, el: Element, value: string): void {
   el.dispatchEvent(new win.Event('change', { bubbles: true }));
 }
 
+/** Apply a value to a <select>, or to the owning <select> when given an <option>. */
+function applySelectValue(win: FlowWindow, el: Element, value: string | undefined): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'select') {
+    typeIntoTarget(win, el, value ?? '');
+    return true;
+  }
+  if (tag === 'option') {
+    const select = el.closest('select');
+    if (select) {
+      const resolved = value === undefined || value === '' ? (el as HTMLOptionElement).value : value;
+      typeIntoTarget(win, select, resolved);
+    }
+    return true;
+  }
+  return false;
+}
+
 interface FlowPreviewOptions {
   iframeWaitMs?: number;
   reload?: boolean;
@@ -1153,12 +1171,18 @@ export async function runFlowTest(
         continue;
       }
       if (step.action === 'click') {
-        const clickable = el as Element & { click?: () => void };
-        if (typeof clickable.click === 'function') {
-          clickable.click();
+        if (el.tagName.toLowerCase() === 'option') {
+          applySelectValue(win, el, undefined);
         } else {
-          el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
+          const clickable = el as Element & { click?: () => void };
+          if (typeof clickable.click === 'function') {
+            clickable.click();
+          } else {
+            el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
+          }
         }
+      } else if (step.action === 'select') {
+        applySelectValue(win, el, step.value);
       } else {
         (el as HTMLElement).focus?.();
         typeIntoTarget(win, el, step.value ?? '');

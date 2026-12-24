@@ -106,7 +106,7 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
 
   function isValidStep(step) {
     if (!isPlainObject(step)) return false;
-    if (step.action !== 'click' && step.action !== 'type') return false;
+    if (step.action !== 'click' && step.action !== 'type' && step.action !== 'select') return false;
     if (!isValidString(step.target)) return false;
     if (step.value !== undefined && !isValidString(step.value)) return false;
     return true;
@@ -263,6 +263,34 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
     el.dispatchEvent(new win.Event('change', { bubbles: true }));
   }
 
+  function findSelectOwner(el) {
+    var owner = el.closest ? el.closest('select') : null;
+    if (owner) return owner;
+    var parent = el.parentElement;
+    while (parent) {
+      if (parent.tagName && parent.tagName.toLowerCase() === 'select') return parent;
+      parent = parent.parentElement;
+    }
+    return null;
+  }
+
+  function selectOwnerValue(win, el, value) {
+    var tag = el.tagName.toLowerCase();
+    if (tag === 'select') {
+      typeIntoTarget(win, el, value);
+      return true;
+    }
+    if (tag === 'option') {
+      var select = findSelectOwner(el);
+      if (select) {
+        var resolved = el.value === value || value === undefined || value === '' ? el.value : value;
+        typeIntoTarget(win, select, resolved);
+      }
+      return true;
+    }
+    return false;
+  }
+
   window.addEventListener('message', function (event) {
     if (event.source !== window.parent) return;
     if (ALLOWED_ORIGINS.indexOf(event.origin) === -1) return;
@@ -311,11 +339,16 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
             continue;
           }
           if (step.action === 'click') {
-            if (typeof el.click === 'function') {
+            if (el.tagName.toLowerCase() === 'option') {
+              selectOwnerValue(window, el, el.value);
+            } else if (typeof el.click === 'function') {
               el.click();
             } else {
               el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
             }
+          } else if (step.action === 'select') {
+            if (typeof el.focus === 'function') el.focus();
+            selectOwnerValue(window, el, step.value === undefined ? '' : step.value);
           } else {
             if (typeof el.focus === 'function') el.focus();
             typeIntoTarget(window, el, step.value === undefined ? '' : step.value);

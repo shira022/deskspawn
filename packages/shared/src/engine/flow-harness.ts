@@ -29,7 +29,7 @@ export const FLOW_IFRAME_UNAVAILABLE_NOTE = 'preview iframe not available';
 export const FLOW_HARNESS_BUSY_NOTE = 'flow harness busy';
 export const FLOW_PAYLOAD_REJECTED_NOTE = 'flow payload rejected';
 
-const FLOW_ACTIONS: readonly FlowStep['action'][] = ['click', 'type'];
+const FLOW_ACTIONS: readonly FlowStep['action'][] = ['click', 'type', 'select'];
 const FLOW_KINDS: readonly FlowAssertionResult['kind'][] = [
   'count',
   'text-contains',

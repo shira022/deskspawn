@@ -449,6 +449,93 @@ describe("runFlowTest", () => {
     expect(clickSpy).not.toHaveBeenCalled();
   });
 
+  it("select action sets the select value and dispatches change", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" data-testid="category">
+          <option value="">--</option>
+          <option value="food">Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const events: string[] = [];
+    select.addEventListener("input", () => events.push("input"));
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+        assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("food");
+    expect(events).toContain("input");
+    expect(events).toContain("change");
+  });
+
+  it("repairs a legacy click on an option by selecting the owning select", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" data-testid="category">
+          <option value="">--</option>
+          <option value="food">Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const option = doc.querySelector('select[name="category"] option[value="food"]') as HTMLOptionElement;
+    let optionClicks = 0;
+    const events: string[] = [];
+    option.addEventListener("click", () => { optionClicks++; });
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: 'select[name="category"] option[value="food"]' }],
+        assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("food");
+    expect(events).toContain("change");
+    expect(optionClicks).toBe(0);
+  });
+
+  it("still clicks buttons and types into inputs normally", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"><input id="amount" /><button id="add">Add</button></div>';
+    const input = doc.getElementById("amount") as HTMLInputElement;
+    const button = doc.getElementById("add") as HTMLButtonElement;
+    let clicks = 0;
+    button.addEventListener("click", () => { clicks++; });
+
+    const result = await runFlowTest(
+      {
+        steps: [
+          { action: "type", target: "#amount", value: "42" },
+          { action: "click", target: "#add" },
+        ],
+        assertions: [{ label: "amount filled", kind: "not-blank", selector: "#amount" }],
+      },
+      { reload: false },
+    );
+
+    expect(result.passed).toBe(true);
+    expect(input.value).toBe("42");
+    expect(clicks).toBe(1);
+  });
+
   it("reloads the iframe and waits for its load event before running steps", async () => {
     const iframe = document.createElement("iframe");
     iframe.id = "preview-iframe";
