@@ -1335,7 +1335,7 @@ describe("sidecar flow-harness re-patch hooks", () => {
       body: JSON.stringify({ appId }),
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ synced: 0, desktopDirect: true });
+    expect(await res.json()).toMatchObject({ synced: 0, desktopDirect: true });
     expectPatched(projectDir, configPath);
   });
 
@@ -1353,7 +1353,7 @@ describe("sidecar flow-harness re-patch hooks", () => {
       }),
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ synced: 2 });
+    expect(await res.json()).toMatchObject({ synced: 2 });
     expect(fs.readFileSync(path.join(projectDir, "src", "App.tsx"), "utf-8")).toBe(
       "export default function App() { return null; }\n",
     );

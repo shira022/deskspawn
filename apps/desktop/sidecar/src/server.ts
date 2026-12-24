@@ -8,6 +8,7 @@ import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { createHash } from 'node:crypto';
 
 // HTML entity escaping helper — prevents XSS when embedding user input in HTML templates
 function escapeHtml(s: string): string {
@@ -51,9 +52,24 @@ let workspaceDevActualPort = WORKSPACE_DEV_PORT;
  *   5. ~/dev/tools/bun/bun-windows-x64/bun.exe（os.homedir() ベースの既定レイアウト）
  * 全て見つからなければ null を返す（呼び出し側で明示的エラーにする）。
  */
+function isExecutableFile(filePath: string): boolean {
+  try {
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveBunPath(): string | null {
   const fromEnv = process.env.BUN_PATH;
-  if (fromEnv) return fromEnv;
+  if (fromEnv) {
+    try {
+      return fs.lstatSync(fromEnv).isFile() && isExecutableFile(fromEnv) ? fromEnv : null;
+    } catch {
+      return null;
+    }
+  }
 
   try {
     const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
@@ -93,11 +109,12 @@ function resolveBunPath(): string | null {
 }
 
 /** Bun が見つからない場合の共通エラー（エラー文字列に絶対パスは含めない）。 */
+const BUN_NOT_FOUND_MESSAGE =
+  '[sidecar] Bun 実行ファイルが見つかりません。BUN_PATH 環境変数で bun のパスを指定するか、' +
+    'bun を PATH に追加して再試行してください。';
+
 function bunNotFoundError(): Error {
-  return new Error(
-    '[sidecar] Bun 実行ファイルが見つかりません。BUN_PATH 環境変数で bun のパスを指定するか、' +
-      'bun を PATH に追加して再試行してください。',
-  );
+  return new Error(BUN_NOT_FOUND_MESSAGE);
 }
 
 // ── セキュリティ検証ヘルパー（監査 2026-08-28）────────────────────────────────
@@ -1044,22 +1061,49 @@ function killProcessTree(pid: number) {
   }
 }
 
+/** Parse and validate a PID before any kill; never return our own or an invalid PID. */
+function safeKillPid(raw: string | number, label: string): number | null {
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) {
+    console.warn(`[${label}] Skipping unparseable PID`);
+    return null;
+  }
+  const pid = Number(text);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) {
+    console.warn(`[${label}] Skipping unsafe PID ${pid}`);
+    return null;
+  }
+  return pid;
+}
+
 /** ポートを掴むプロセスを特定してツリーごと殺す。 */
 function killPortOwner(port: number, label: string) {
+  // Unit tests must never kill a developer's real listeners; require an explicit opt-in.
+  if (process.env.VITEST && process.env.DESKSPAWN_ALLOW_PORT_KILL !== '1') return;
   if (process.platform !== 'win32') {
     try {
-      const pid = execSync(`lsof -ti:${port} 2>/dev/null`, { encoding: 'utf-8', timeout: 3000 }).trim();
-      if (pid) {
+      const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
+        encoding: 'utf-8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      for (const line of out.split(/\r?\n/)) {
+        const raw = line.trim();
+        if (!raw) continue;
+        const pid = safeKillPid(raw, label);
+        if (pid === null) continue;
         console.log(`[${label}] Killing orphan PID ${pid} holding port ${port}...`);
-        execSync(`kill -9 ${pid} 2>/dev/null`, { timeout: 3000 });
+        execFileSync('kill', ['-9', String(pid)], { timeout: 3000, stdio: 'ignore' });
       }
     } catch { /* no orphan */ }
     return;
   }
   try {
     // -p tcp を付けると [::1] (IPv6) の LISTENING 行が出力されない → 付けない
-    const out = execSync('netstat -ano', { encoding: 'utf-8', timeout: 5000 });
-    for (const pid of findListeningPids(out, [port])) {
+    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf-8', timeout: 5000 });
+    for (const rawPid of findListeningPids(out, [port])) {
+      const pid = safeKillPid(rawPid, label);
+      if (pid === null) continue;
       console.log(`[${label}] Killing orphan PID ${pid} holding port ${port}...`);
       killProcessTree(pid);
     }
@@ -1074,14 +1118,18 @@ function killPortOwner(port: number, label: string) {
  * 他アプリが同じポート帯を使っている場合は巻き込まれる可能性がある。
  */
 function killPortOwnersInBand(startPort: number, count: number, label: string) {
+  // Unit tests must never kill a developer's real listeners; require an explicit opt-in.
+  if (process.env.VITEST && process.env.DESKSPAWN_ALLOW_PORT_KILL !== '1') return;
   if (process.platform !== 'win32') {
     for (let p = startPort; p < startPort + count; p++) killPortOwner(p, label);
     return;
   }
   try {
-    const out = execSync('netstat -ano', { encoding: 'utf-8', timeout: 5000 });
+    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf-8', timeout: 5000 });
     const ports = Array.from({ length: count }, (_, i) => startPort + i);
-    for (const pid of findListeningPids(out, ports)) {
+    for (const rawPid of findListeningPids(out, ports)) {
+      const pid = safeKillPid(rawPid, label);
+      if (pid === null) continue;
       console.log(`[${label}] Killing orphan PID ${pid} holding dev port...`);
       killProcessTree(pid);
     }
@@ -1110,8 +1158,6 @@ function stopWorkspaceDevServer() {
     console.log('[devserver] Stopping workspace dev server (tree kill)...');
     killProcessTree(workspaceDevProcess.pid);
   }
-  // 旧残骸がポート帯を掴んだままにならないよう一括掃除（5174〜5179）
-  killPortOwnersInBand(WORKSPACE_DEV_PORT, 6, 'devserver');
   workspaceDevProcess = null;
   workspaceDevReady = false;
 }
@@ -1131,33 +1177,161 @@ function killOrphanDevServer() {
 
 const API_DESIRED_PORT = 4174;
 const API_MAX_FALLBACK = 10;
+const API_RESTART_BUDGET_MS = 10_000;
 let apiProcess: ReturnType<typeof spawn> | null = null;
-let apiActualPort = API_DESIRED_PORT;
+let apiActualPort = 0;
 let apiReady = false;
+let apiEntryHash: string | null = null;
+let apiRunningDir: string | null = null;
+// Dir of the app currently shown in the preview pane; null means no active preview.
+// Set by /api/preview/start before installing deps and starting the API server,
+// restored on start failure, and cleared only by /api/preview/stop.
+// ensureApiServerFresh ignores syncs for any dir other than activePreviewDir.
+let activePreviewDir: string | null = null;
+// Bumped on stop and on each new preview start so an in-flight API spawn cannot
+// adopt a child after the preview lifecycle moved on.
+let apiEpoch = 0;
 
-function stopApiServer() {
+/** Serialize API-server lifecycle operations (start, restart, stop) on one chain. */
+let apiQueue: Promise<unknown> = Promise.resolve();
+export function enqueueApiOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = apiQueue.then(fn);
+  apiQueue = next.catch(() => undefined);
+  return next;
+}
+
+/** Test-only: set the active preview dir without going through /api/preview/start. */
+export function setActivePreviewDirForTests(dir: string | null): void {
+  activePreviewDir = dir === null ? null : path.resolve(dir);
+}
+
+export type ServerEntryHash =
+  | { state: 'ok'; hash: string }
+  | { state: 'missing' }
+  | { state: 'error'; message: string };
+
+export interface ApiFreshnessResult {
+  apiChanged: boolean;
+  restarted: boolean;
+  stopped: boolean;
+  apiPort: number;
+  apiError?: string;
+  ignored?: boolean;
+}
+
+/** Inspect src/server.ts once and return a sha256 hash or a typed failure. */
+export function serverEntryHash(dir: string): ServerEntryHash {
+  const entry = path.join(dir, 'src', 'server.ts');
+  let stats: fs.Stats;
+  try {
+    stats = fs.lstatSync(entry);
+  } catch (e: any) {
+    if (e?.code === 'ENOENT') return { state: 'missing' };
+    return { state: 'error', message: `Failed to inspect src/server.ts: ${e?.code || 'unknown error'}` };
+  }
+  if (stats.isSymbolicLink()) return { state: 'error', message: 'src/server.ts is a symlink' };
+  if (!stats.isFile()) return { state: 'error', message: 'src/server.ts is not a regular file' };
+  if (stats.size > 2 * 1024 * 1024) {
+    return { state: 'error', message: 'src/server.ts exceeds 2 MiB' };
+  }
+  try {
+    return { state: 'ok', hash: createHash('sha256').update(fs.readFileSync(entry)).digest('hex') };
+  } catch (e: any) {
+    return { state: 'error', message: `Failed to read src/server.ts: ${e?.code || 'unknown error'}` };
+  }
+}
+
+/** Pure planner: decide whether the tracked API server must stop, start, report an error, or stay as-is. */
+export function planApiServerAction(input: {
+  dir: string;
+  entry: ServerEntryHash;
+  runningDir: string | null;
+  runningHash: string | null;
+  alive: boolean;
+}): 'none' | 'stop' | 'start' | 'error' {
+  if (input.entry.state === 'error') return 'error';
+  if (input.entry.state === 'missing') {
+    return input.runningDir === input.dir ? 'stop' : 'none';
+  }
+  if (
+    !input.alive ||
+    input.runningDir !== input.dir ||
+    input.runningHash !== input.entry.hash
+  ) {
+    return 'start';
+  }
+  return 'none';
+}
+
+/** Kill the tracked API child and clear its state; does not bump the epoch or touch activePreviewDir. */
+function stopApiChild(): void {
   if (apiProcess && apiProcess.pid) {
     console.log('[apiserver] Stopping API server (tree kill)...');
     killProcessTree(apiProcess.pid);
   }
-  // 旧残骸がAPIポート帯を掴んだままにならないよう一括掃除（4174〜4184）
-  killPortOwnersInBand(API_DESIRED_PORT, API_MAX_FALLBACK + 1, 'apiserver');
   apiProcess = null;
   apiReady = false;
+  apiEntryHash = null;
+  apiRunningDir = null;
+  apiActualPort = 0;
 }
 
-/** Patch vite.config.ts's /api proxy target to the actual API port. */
+/** Invalidate any in-flight API start and stop the tracked child. */
+function stopApiServer(): void {
+  apiEpoch++;
+  stopApiChild();
+}
+
+/** Wait up to timeoutMs for a killed child to report exit/close. */
+function waitForChildExit(child: ChildProcess, timeoutMs = 500): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      child.off('exit', done);
+      child.off('close', done);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    child.once('exit', done);
+    child.once('close', done);
+  });
+}
+
+/** Patch vite.config.ts's /api proxy target to the actual API port, only when it changes. */
 function patchViteConfigApiProxy(dir: string, apiPort: number) {
   const viteConfigPath = path.join(dir, 'vite.config.ts');
-  if (!fs.existsSync(viteConfigPath)) return;
-  let config = fs.readFileSync(viteConfigPath, 'utf-8');
-  // Replace any localhost:port in the proxy target block with the real port.
-  config = config.replace(
-    /(target:\s*"http:\/\/localhost:)\d+(")/,
-    `$1${apiPort}$2`,
-  );
-  fs.writeFileSync(viteConfigPath, config, 'utf-8');
-  console.log(`[apiserver] vite proxy patched to http://localhost:${apiPort}`);
+  try {
+    try {
+      if (fs.lstatSync(viteConfigPath).isSymbolicLink()) {
+        console.warn('[apiserver] Refusing to patch symlinked vite.config.ts');
+        return;
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+      console.warn('[apiserver] Failed to inspect vite.config.ts:', e);
+      return;
+    }
+
+    const projectRealPath = fs.realpathSync(dir);
+    const configRealPath = fs.realpathSync(viteConfigPath);
+    if (!configRealPath.startsWith(projectRealPath + path.sep)) {
+      console.warn('[apiserver] Refusing to patch vite.config.ts outside project dir');
+      return;
+    }
+
+    const config = fs.readFileSync(viteConfigPath, 'utf-8');
+    // Replace any localhost:port in the proxy target block with the real port.
+    const updated = config.replace(
+      /(target:\s*"http:\/\/localhost:)\d+(")/,
+      `$1${apiPort}$2`,
+    );
+    if (updated === config) return;
+    writeFileAtomic(dir, 'vite.config.ts', updated);
+    console.log(`[apiserver] vite proxy patched to http://localhost:${apiPort}`);
+  } catch (e) {
+    console.warn('[apiserver] Failed to patch vite.config.ts:', e);
+  }
 }
 
 /**
@@ -1165,18 +1339,33 @@ function patchViteConfigApiProxy(dir: string, apiPort: number) {
  * fallback: try 4174..4174+10, detect the actual port via HTTP polling.
  * Returns the actual port or 0 on failure.
  */
-async function startApiServer(dir: string): Promise<number> {
-  stopApiServer();
-  const serverTs = path.join(dir, 'src', 'server.ts');
-  if (!fs.existsSync(serverTs)) {
-    // Plain web template (no backend) — nothing to start.
-    return 0;
+async function startApiServer(
+  dir: string,
+  startedHash?: string,
+  opts?: { sweepBand?: boolean },
+): Promise<number> {
+  const previousChild = apiProcess;
+  stopApiChild();
+  if (previousChild) await waitForChildExit(previousChild, 500);
+  const epoch = apiEpoch;
+  if (opts?.sweepBand === true) {
+    killPortOwnersInBand(API_DESIRED_PORT, API_MAX_FALLBACK + 1, 'apiserver');
   }
+  const preSpawnHash =
+    startedHash ??
+    (() => {
+      const entry = serverEntryHash(dir);
+      return entry.state === 'ok' ? entry.hash : null;
+    })();
+  if (preSpawnHash === null) return 0;
 
   const bun = resolveBunPath();
   if (!bun) throw bunNotFoundError();
 
+  const budgetStart = Date.now();
   for (let attempt = 0; attempt <= API_MAX_FALLBACK; attempt++) {
+    const remainingBudgetMs = API_RESTART_BUDGET_MS - (Date.now() - budgetStart);
+    if (remainingBudgetMs <= 0) break;
     const port = API_DESIRED_PORT + attempt;
     console.log(`[apiserver] Starting API server on port ${port}...`);
     const child = spawn(bun, ['src/server.ts'], {
@@ -1186,6 +1375,18 @@ async function startApiServer(dir: string): Promise<number> {
       env: { ...process.env, PORT: String(port), NODE_ENV: 'development' },
     });
     let childAlive = true;
+    let spawnError: Error | null = null;
+    const settleState = (detail?: number | string | null) => {
+      childAlive = false;
+      if (apiProcess === child) {
+        console.log(`[apiserver] Child terminated (${detail ?? 'unknown'})`);
+        apiProcess = null;
+        apiEntryHash = null;
+        apiRunningDir = null;
+        apiActualPort = 0;
+        apiReady = false;
+      }
+    };
     child.stdout?.on('data', (d: Buffer) => console.log(`[apiserver] ${d.toString().trim()}`));
     child.stderr?.on('data', (d: Buffer) => {
       const msg = d.toString();
@@ -1197,55 +1398,182 @@ async function startApiServer(dir: string): Promise<number> {
         return;
       }
     });
-    child.on('exit', (code) => {
-      childAlive = false;
-      if (apiProcess === child) {
-        console.log(`[apiserver] Exited with code ${code}`);
-        apiReady = false;
-      }
+    child.on('error', (err) => {
+      console.error(`[apiserver] Failed to start child: ${err.message}`);
+      spawnError = err;
+      settleState(err.message);
+    });
+    child.on('exit', (code, signal) => {
+      settleState(code ?? signal);
     });
 
-    // 子が死んだポート（EADDRINUSE等）は残骸扱いせず採用しない。
-    // 旧API残骸が応答しても childAlive=false なら次へ進む。
-    const exited = new Promise<boolean>((resolve) => child.once('exit', () => resolve(false)));
-    const ready = await Promise.race([waitForApiPort(port, 5000), exited]);
-    if (ready && childAlive) {
+    // A dead child (EADDRINUSE etc.) must not be adopted even if the port answers.
+    const pollAbort = new AbortController();
+    const exited = new Promise<boolean>((resolve) =>
+      child.once('exit', () => {
+        pollAbort.abort();
+        resolve(false);
+      }),
+    );
+    const errored = new Promise<boolean>((resolve) =>
+      child.once('error', () => {
+        pollAbort.abort();
+        resolve(false);
+      }),
+    );
+    let ready: boolean;
+    try {
+      ready = await Promise.race([
+        waitForApiPort(port, Math.min(3000, remainingBudgetMs), pollAbort.signal),
+        exited,
+        errored,
+      ]);
+    } finally {
+      pollAbort.abort();
+    }
+
+    if (epoch !== apiEpoch) {
+      killProcessTree(child.pid ?? 0);
+      await waitForChildExit(child, 500);
+      return 0;
+    }
+    if (spawnError) throw spawnError;
+    if (
+      ready &&
+      childAlive &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
       apiProcess = child;
       apiActualPort = port;
       apiReady = true;
+      apiEntryHash = preSpawnHash;
+      apiRunningDir = path.resolve(dir);
       console.log(`[apiserver] API server ready at http://localhost:${port}`);
-      patchViteConfigApiProxy(dir, port);
+      try {
+        patchViteConfigApiProxy(dir, port);
+      } catch (e) {
+        console.warn('[apiserver] Failed to patch vite.config.ts:', e);
+      }
       return port;
     }
-    // Not ready — likely port conflict; kill tree and try next.
+    // Not ready — likely port conflict; kill tree, wait for the child to die, then escalate.
     killProcessTree(child.pid ?? 0);
+    await waitForChildExit(child, 500);
+    if (process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-(child.pid ?? 0), 'SIGKILL'); } catch { /* already gone */ }
+      try { process.kill(child.pid ?? 0, 'SIGKILL'); } catch { /* already gone */ }
+    }
+    if (API_RESTART_BUDGET_MS - (Date.now() - budgetStart) <= 0) break;
     await new Promise((r) => setTimeout(r, 300));
   }
   console.error('[apiserver] Failed to start API server after fallback attempts');
   return 0;
 }
 
-/** Poll http://localhost:<port>/api/health until ready or timeout. */
-function waitForApiPort(port: number, timeoutMs: number): Promise<boolean> {
+/**
+ * Restart the generated app's API server when src/server.ts changed on disk.
+ * Serialized on apiQueue so concurrent syncs observe the recorded hash once the
+ * in-flight restart finishes. Best effort: failures are reported in the result.
+ */
+export async function ensureApiServerFresh(dir: string): Promise<ApiFreshnessResult> {
+  const resolvedDir = path.resolve(dir);
+  const ignored = (): ApiFreshnessResult => ({
+    apiChanged: false,
+    restarted: false,
+    stopped: false,
+    apiPort: apiActualPort,
+    ignored: true,
+  });
+  // Cheap per-caller check: work for another dir must not wait for a restart.
+  if (activePreviewDir === null || activePreviewDir !== resolvedDir) return ignored();
+  return enqueueApiOp(async (): Promise<ApiFreshnessResult> => {
+    // Re-check inside the queue: activePreviewDir may have changed while waiting.
+    if (activePreviewDir === null || activePreviewDir !== resolvedDir) return ignored();
+    const entry = serverEntryHash(dir);
+    const action = planApiServerAction({
+      dir: resolvedDir,
+      entry,
+      runningDir: apiRunningDir,
+      runningHash: apiEntryHash,
+      alive: apiReady && apiProcess !== null,
+    });
+    if (action === 'none') {
+      return { apiChanged: false, restarted: false, stopped: false, apiPort: apiActualPort };
+    }
+    if (action === 'error') {
+      return {
+        apiChanged: false,
+        restarted: false,
+        stopped: false,
+        apiPort: apiActualPort,
+        apiError: entry.state === 'error' ? entry.message : undefined,
+      };
+    }
+    if (action === 'stop') {
+      stopApiServer();
+      return { apiChanged: true, restarted: false, stopped: true, apiPort: 0 };
+    }
+    try {
+      const port = await startApiServer(dir, entry.state === 'ok' ? entry.hash : undefined);
+      if (port === 0) {
+        return {
+          apiChanged: true,
+          restarted: false,
+          stopped: false,
+          apiPort: apiActualPort,
+          apiError: 'API server restart failed',
+        };
+      }
+      return { apiChanged: true, restarted: true, stopped: false, apiPort: port };
+    } catch (e: any) {
+      console.error('[apiserver] Failed to restart API server:', e);
+      const apiError =
+        e instanceof Error && e.message === BUN_NOT_FOUND_MESSAGE
+          ? BUN_NOT_FOUND_MESSAGE
+          : 'API server restart failed';
+      return { apiChanged: true, restarted: false, stopped: false, apiPort: apiActualPort, apiError };
+    }
+  });
+}
+
+/** Poll http://localhost:<port>/api/health until ready, timeout, or abort. */
+function waitForApiPort(port: number, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
-    const start = Date.now();
-    const timer = setInterval(async () => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const handles: {
+      timer?: ReturnType<typeof setInterval>;
+      deadline?: ReturnType<typeof setTimeout>;
+    } = {};
+    let onAbort: () => void = () => undefined;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (handles.timer !== undefined) clearInterval(handles.timer);
+      if (handles.deadline !== undefined) clearTimeout(handles.deadline);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(ok);
+    };
+    onAbort = () => finish(false);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const poll = async () => {
       try {
         const res = await fetch(`http://localhost:${port}/api/health`, {
           signal: AbortSignal.timeout(800),
         });
         if (res.ok) {
-          clearInterval(timer);
-          resolve(true);
+          finish(true);
           return;
         }
       } catch { /* retry */ }
-      if (Date.now() - start > timeoutMs) {
-        clearInterval(timer);
-        resolve(false);
-        return;
-      }
-    }, 400);
+    };
+    void poll();
+    handles.timer = setInterval(() => { void poll(); }, 400);
+    handles.deadline = setTimeout(() => finish(false), timeoutMs);
   });
 }
 
@@ -2385,6 +2713,7 @@ function waitForDevServer(timeoutMs: number): Promise<boolean> {
 // into the project dir first; in the desktop flow the frontend has already
 // written files through Rust IPC, so the dev server runs on the real files.
 app.post('/api/preview/start', async (req, res) => {
+  const previousActivePreviewDir = activePreviewDir;
   try {
     const { projectId: projectIdRaw, appId, files } = req.body || {};
     // #98 project→app rename 後、フロントは appId を送る。旧クライアント互換のため projectId も受け付ける。
@@ -2418,17 +2747,22 @@ app.post('/api/preview/start', async (req, res) => {
       return;
     }
 
+    activePreviewDir = path.resolve(dir);
     // bun install はキャッシュが効き2回目以降は高速。常に実行して
     // node_modules の破損（中断・部分削除など）も修復する。
     console.log(`[preview] Installing deps for ${projectId}...`);
     await installDeps(dir);
     // フルスタック生成アプリ（ADR-010）: Hono API を先に起動し、
     // 実ポートを vite.config.ts の /api proxy にパッチしてから vite を起動。
-    await startApiServer(dir);
+    await enqueueApiOp(async () => {
+      apiEpoch++;
+      await startApiServer(dir, undefined, { sweepBand: true });
+    });
     await startWorkspaceDevServer(dir);
 
     const ready = await waitForDevServer(30_000);
     if (!ready) {
+      activePreviewDir = previousActivePreviewDir;
       res.status(500).json({ error: 'Dev server did not start within 30s' });
       return;
     }
@@ -2437,14 +2771,19 @@ app.post('/api/preview/start', async (req, res) => {
     res.json({ url, port: workspaceDevActualPort, apiPort: apiActualPort });
   } catch (e: any) {
     console.error('[preview] start failed:', e);
-    res.status(500).json({ error: e.message || String(e) });
+    activePreviewDir = previousActivePreviewDir;
+    const error =
+      e instanceof Error && e.message === BUN_NOT_FOUND_MESSAGE
+        ? BUN_NOT_FOUND_MESSAGE
+        : 'Preview start failed';
+    res.status(500).json({ error });
   }
 });
 
 // Sync files to the running preview (Vite HMR applies changes automatically)
 // デスクトップ版では実体ディレクトリを直接編集するため同期は不要（ADR-008）。
 // files は任意: 送られてきた場合のみ実体に書き込む（Web互換フロー用）。
-app.post('/api/preview/sync', (req, res) => {
+app.post('/api/preview/sync', async (req, res) => {
   try {
     const { projectId: projectIdRaw, appId, files } = req.body || {};
     const projectId = appId || projectIdRaw;
@@ -2463,7 +2802,17 @@ app.post('/api/preview/sync', (req, res) => {
     if (!files || typeof files !== 'object') {
       // デスクトップフロー: 実体を直接参照しているため同期不要。
       reapplyFlowHarness();
-      res.json({ synced: 0, desktopDirect: true });
+      const api = await ensureApiServerFresh(dir);
+      res.json({
+        synced: 0,
+        desktopDirect: true,
+        apiChanged: api.apiChanged,
+        apiRestarted: api.restarted,
+        apiStopped: api.stopped,
+        apiPort: api.apiPort,
+        ...(api.apiError ? { apiError: api.apiError } : {}),
+        ...(api.ignored ? { apiIgnored: true } : {}),
+      });
       return;
     }
     const rootResolved = path.resolve(dir);
@@ -2493,16 +2842,28 @@ app.post('/api/preview/sync', (req, res) => {
       }
     }
     reapplyFlowHarness();
-    res.json({ synced: Object.keys(files).length });
+    const api = await ensureApiServerFresh(dir);
+    res.json({
+      synced: Object.keys(files).length,
+      apiChanged: api.apiChanged,
+      apiRestarted: api.restarted,
+      apiStopped: api.stopped,
+      apiPort: api.apiPort,
+      ...(api.apiError ? { apiError: api.apiError } : {}),
+      ...(api.ignored ? { apiIgnored: true } : {}),
+    });
   } catch (e: any) {
     res.status(500).json({ error: e.message || String(e) });
   }
 });
 
 // Stop the running preview
-app.post('/api/preview/stop', (_req, res) => {
-  stopWorkspaceDevServer();
-  stopApiServer();
+app.post('/api/preview/stop', async (_req, res) => {
+  await enqueueApiOp(async () => {
+    stopWorkspaceDevServer();
+    stopApiServer();
+    activePreviewDir = null;
+  });
   res.json({ stopped: true });
 });
 

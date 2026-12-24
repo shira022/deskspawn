@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -78,13 +78,23 @@ function dispatchReply(
   }));
 }
 
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+async function waitForPost(
+  postSpy: MockInstance,
+  expectedCalls = 1,
+): Promise<void> {
+  await vi.waitFor(() => {
+    expect(postSpy).toHaveBeenCalledTimes(expectedCalls);
+  });
 }
 
 function setDesktopEnv(value: boolean): void {
   (window as unknown as { __DESKSPAWN_DESKTOP__?: boolean }).__DESKSPAWN_DESKTOP__ = value;
+}
+
+function renderPreviewRoot(iframe: HTMLIFrameElement): void {
+  const doc = document.implementation.createHTMLDocument("preview");
+  doc.body.innerHTML = '<div id="root"><div>ready</div></div>';
+  Object.defineProperty(iframe, "contentDocument", { configurable: true, value: doc });
 }
 
 describe("runFlowTestViaPostMessage", () => {
@@ -102,7 +112,7 @@ describe("runFlowTestViaPostMessage", () => {
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     expect(postSpy).toHaveBeenCalledTimes(1);
     const [request, targetOrigin] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
     expect(request).toMatchObject({
@@ -143,7 +153,7 @@ describe("runFlowTestViaPostMessage", () => {
     };
 
     const promise = runFlowTestViaPostMessage(iframe, longInput, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
     expect(request.steps[0].target).toBe("t".repeat(FLOW_MAX_STRING_LENGTH));
     expect(request.steps[0].value).toBe("v".repeat(FLOW_MAX_STRING_LENGTH));
@@ -171,7 +181,7 @@ describe("runFlowTestViaPostMessage", () => {
     };
 
     const promise = runFlowTestViaPostMessage(iframe, criteria, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
     expect(request.assertions[0]).toEqual({ label: "one row", kind: "count", selector: ".row" });
     expect(request.assertions[0]).not.toHaveProperty("expected");
@@ -186,7 +196,7 @@ describe("runFlowTestViaPostMessage", () => {
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
 
     dispatchReply(iframe, id, PREVIEW_ORIGIN, {
@@ -217,7 +227,7 @@ describe("runFlowTestViaPostMessage", () => {
     };
 
     const promise = runFlowTestViaPostMessage(iframe, criteria, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
     expect(request.assertions[0]).not.toHaveProperty("expected");
     expect(request.assertions[1]).not.toHaveProperty("expected");
@@ -244,7 +254,7 @@ describe("runFlowTestViaPostMessage", () => {
     };
 
     const promise = runFlowTestViaPostMessage(iframe, criteria, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
     expect(request.assertions[0].expected).toBe(false);
 
@@ -369,13 +379,13 @@ describe("runFlowTestViaPostMessage", () => {
 
     const firstPromise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
     const secondPromise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     expect(postSpy).toHaveBeenCalledTimes(1);
     const firstId = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
 
     dispatchReply(iframe, firstId, PREVIEW_ORIGIN);
     expect((await firstPromise).ran).toBe(true);
-    await flushMicrotasks();
+    await waitForPost(postSpy, 2);
     expect(postSpy).toHaveBeenCalledTimes(2);
     const secondId = (postSpy.mock.calls[1][0] as FlowPostMessageRequest).id;
     expect(secondId).not.toBe(firstId);
@@ -400,12 +410,12 @@ describe("runFlowTestViaPostMessage", () => {
 
   it("removes the message listener after resolving", async () => {
     const iframe = mountIframe();
-    vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
     const addSpy = vi.spyOn(window, "addEventListener");
     const removeSpy = vi.spyOn(window, "removeEventListener");
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     const id = (vi.mocked(iframe.contentWindow!.postMessage).mock.calls[0][0] as FlowPostMessageRequest).id;
     dispatchReply(iframe, id, PREVIEW_ORIGIN);
     expect((await promise).ran).toBe(true);
@@ -422,7 +432,7 @@ describe("runFlowTestViaPostMessage", () => {
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
     const promise = runFlowTestViaPostMessage(iframe, input, { timeoutMs: 1000, retryMs: 300 });
-    await flushMicrotasks();
+    await waitForPost(postSpy);
     const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
 
     dispatchReply(iframe, id, PREVIEW_ORIGIN, {
@@ -545,10 +555,11 @@ describe("runFlowTest with a cross-origin preview iframe", () => {
 
   it("delegates through postMessage instead of returning unavailable", async () => {
     const iframe = mountIframe();
+    renderPreviewRoot(iframe);
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
-    const promise = runFlowTest(input);
-    await flushMicrotasks();
+    const promise = runFlowTest(input, { reload: false });
+    await waitForPost(postSpy);
     expect(postSpy).toHaveBeenCalled();
     const id = (postSpy.mock.calls[0][0] as FlowPostMessageRequest).id;
     dispatchReply(iframe, id, PREVIEW_ORIGIN, { passed: true });
@@ -557,6 +568,41 @@ describe("runFlowTest with a cross-origin preview iframe", () => {
     expect(result.ran).toBe(true);
     expect(result.passed).toBe(true);
     expect(result.notes).toEqual(["ok"]);
+  });
+
+  it("reloads the cross-origin preview and posts the flow request on the production default path", async () => {
+    const listeners: Record<string, Array<(e: Event) => void>> = {};
+    const postSpy = vi.fn();
+    const iframe = {
+      src: `${PREVIEW_ORIGIN}/`,
+      getAttribute: (name: string) => (name === "src" ? `${PREVIEW_ORIGIN}/` : null),
+      addEventListener: (type: string, cb: (e: Event) => void) => {
+        (listeners[type] ||= []).push(cb);
+      },
+      removeEventListener: (type: string, cb: (e: Event) => void) => {
+        listeners[type] = (listeners[type] || []).filter((f) => f !== cb);
+      },
+      contentDocument: null,
+      contentWindow: { postMessage: postSpy },
+    } as unknown as HTMLIFrameElement;
+    vi.spyOn(document, "getElementById").mockReturnValue(iframe);
+
+    const promise = runFlowTest(input, { renderFallbackWaitMs: 20, readyTimeoutMs: 200 });
+    await vi.waitFor(() => expect(listeners["load"]?.length ?? 0).toBeGreaterThan(0));
+    for (const cb of [...(listeners["load"] || [])]) cb(new Event("load"));
+
+    await waitForPost(postSpy);
+    const [request, targetOrigin] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
+    expect(request).toMatchObject({
+      source: FLOW_HARNESS_ORIGIN_SOURCE,
+      type: FLOW_HARNESS_REQUEST_TYPE,
+      steps: input.steps,
+      assertions: input.assertions,
+    });
+    expect(targetOrigin).toBe(PREVIEW_ORIGIN);
+
+    dispatchReply(iframe, request.id, PREVIEW_ORIGIN);
+    expect((await promise).ran).toBe(true);
   });
 
   it("does not use the bridge outside desktop", async () => {
@@ -576,12 +622,16 @@ describe("runFlowTest with a cross-origin preview iframe", () => {
 
   it("never posts to the child window for a same-origin iframe", async () => {
     const iframe = mountIframe(`${window.location.origin}/`);
+    renderPreviewRoot(iframe);
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
 
-    const result = await runFlowTest({
-      steps: [{ action: "click", target: "#add" }],
-      assertions: [{ label: "not blank", kind: "not-blank" }],
-    });
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "not blank", kind: "not-blank" }],
+      },
+      { reload: false },
+    );
     expect(result.ran).toBe(true);
     expect(postSpy).not.toHaveBeenCalled();
   });

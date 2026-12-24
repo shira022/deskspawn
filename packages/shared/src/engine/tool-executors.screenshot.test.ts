@@ -26,6 +26,7 @@ vi.mock("pixelmatch", () => ({ default: vi.fn() }));
 // ── Imports (after vi.mock) ────────────────────────────────────────────────────
 
 import { takeScreenshot } from "./tool-executors";
+import { getRightPane, setRightPane } from "../lib/preview/pane";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -63,7 +64,9 @@ function missingUiIssues(result: Awaited<ReturnType<typeof takeScreenshot>>) {
 describe("takeScreenshot render wait", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delete (window as unknown as { __DESKSPAWN_DESKTOP__?: boolean }).__DESKSPAWN_DESKTOP__;
     document.body.innerHTML = "";
+    setRightPane("preview");
     html2canvasMock.mockResolvedValue(makeFakeCanvas());
   });
 
@@ -268,9 +271,49 @@ describe("takeScreenshot render wait", () => {
   });
 
   it("does not wait for #root when the preview iframe is absent", async () => {
-    const result = await takeScreenshot({ waitAfterLoad: 0 });
+    const result = await takeScreenshot({ iframeWaitMs: 10, waitAfterLoad: 0 });
     expect(result.success).toBe(false);
     expect(result.error).toBe("Preview iframe not found.");
+    expect(html2canvasMock).not.toHaveBeenCalled();
+  });
+
+  it("returns immediately on web builds when the preview iframe is absent", async () => {
+    const startedAt = Date.now();
+    const result = await takeScreenshot();
+    expect(result).toEqual({ success: false, error: "Preview iframe not found." });
+    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(html2canvasMock).not.toHaveBeenCalled();
+  });
+
+  it("switches to the preview pane and waits for the iframe to mount while the DB pane is open", async () => {
+    setRightPane("db");
+    const promise = takeScreenshot({
+      iframeWaitMs: 500,
+      waitAfterLoad: 0,
+      renderTimeoutMs: 200,
+    });
+
+    setTimeout(() => {
+      const { doc } = mountIframe();
+      const h1 = doc.createElement("h1");
+      h1.textContent = "Ready";
+      doc.getElementById("root")!.appendChild(h1);
+    }, 60);
+
+    const result = await promise;
+    expect(result.success).toBe(true);
+    expect(html2canvasMock).toHaveBeenCalledTimes(1);
+    expect(getRightPane()).toBe("preview");
+    expect(missingUiIssues(result)).toHaveLength(0);
+  });
+
+  it("reports Preview iframe not found when the iframe never appears before iframeWaitMs", async () => {
+    setRightPane("db");
+    const result = await takeScreenshot({
+      iframeWaitMs: 80,
+      waitAfterLoad: 0,
+    });
+    expect(result).toEqual({ success: false, error: "Preview iframe not found." });
     expect(html2canvasMock).not.toHaveBeenCalled();
   });
 });
