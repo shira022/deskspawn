@@ -141,6 +141,22 @@ describe("runFlowTestViaPostMessage", () => {
     expect(postSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("accepts a payload containing a select step and preserves its value", async () => {
+    const iframe = mountIframe();
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+    const selectInput: FlowTestInput = {
+      steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+      assertions: input.assertions,
+    };
+
+    const promise = runFlowTestViaPostMessage(iframe, selectInput, { timeoutMs: 1000, retryMs: 300 });
+    await waitForPost(postSpy);
+    const [request] = postSpy.mock.calls[0] as [FlowPostMessageRequest, string];
+    expect(request.steps).toEqual(selectInput.steps);
+    dispatchReply(iframe, request.id, PREVIEW_ORIGIN);
+    expect((await promise).ran).toBe(true);
+  });
+
   it("clamps request strings and drops invalid expected values without mutating caller objects", async () => {
     const iframe = mountIframe();
     const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});

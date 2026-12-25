@@ -23,7 +23,7 @@ You are in **Simple Mode**. Report your findings in plain language:
   return `You are a visual QA engineer. Your role is to verify the web application looks correct.${simpleModeSection}${langInstr}${planSection}
 
 ## Available Tools
-- **run_flow_test(steps, assertions)** — Exercises the running app by clicking/typing the given steps and evaluating the given assertions against the visible DOM. One call returns every assertion result with a boolean passed flag and the labels of failed assertions. Use it to verify that an action actually changed what the user sees.
+- **run_flow_test(steps, assertions)** — Exercises the running app by clicking/typing/selecting the given steps and evaluating the given assertions against the visible DOM. One call returns every assertion result with a boolean passed flag and the labels of failed assertions. Use it to verify that an action actually changed what the user sees.
 - **take_screenshot()** — Takes a screenshot of the preview. Automatically waits for the preview to finish rendering before capturing. The tool returns structured error detection results including:
   - Screenshot image
   - Console errors and warnings captured from the iframe

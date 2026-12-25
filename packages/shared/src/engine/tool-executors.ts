@@ -17,7 +17,7 @@ import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
 import { ensurePreviewPane, getRightPane } from "../lib/preview/pane";
-import type { FlowAssertion, FlowTestInput } from "./tools";
+import type { FlowAssertion, FlowStep, FlowTestInput } from "./tools";
 import {
   FLOW_IFRAME_UNAVAILABLE_NOTE,
   runFlowTestViaPostMessage,
@@ -1060,6 +1060,80 @@ function typeIntoTarget(win: FlowWindow, el: Element, value: string): void {
   el.dispatchEvent(new win.Event('change', { bubbles: true }));
 }
 
+type SelectStepOutcome =
+  | "applied"
+  | "disabled"
+  | "not-select"
+  | "no-owner-select"
+  | "option-not-found";
+
+function isOptionDisabled(el: Element): boolean {
+  if ((el as HTMLOptionElement).disabled === true) return true;
+  try {
+    return typeof el.closest === 'function' && el.closest('optgroup[disabled]') !== null;
+  } catch {
+    return false;
+  }
+}
+
+function hasEnabledOption(select: HTMLSelectElement, value: string): boolean {
+  const options = select.options;
+  if (!options) return false;
+  for (const option of Array.from(options)) {
+    if (option.value === value && !isOptionDisabled(option)) return true;
+  }
+  return false;
+}
+
+function selectStepNote(outcome: Exclude<SelectStepOutcome, "applied">, step: FlowStep): string {
+  switch (outcome) {
+    case "disabled":
+      return `flow target disabled: ${step.target}`;
+    case "not-select":
+      return `flow select target is not a <select> or <option>: ${step.target}`;
+    case "no-owner-select":
+      return `flow target has no owning select: ${step.target}`;
+    case "option-not-found":
+      return `flow select option not found: ${step.value ?? ''}`;
+  }
+}
+
+/** Apply a value to a <select>, or to the owning <select> when given an <option>. */
+function applySelectValue(win: FlowWindow, el: Element, value: string | undefined): SelectStepOutcome {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'select') {
+    const select = el as HTMLSelectElement;
+    if (select.disabled === true) return "disabled";
+    if (value !== undefined) {
+      if (!hasEnabledOption(select, value)) return "option-not-found";
+      typeIntoTarget(win, select, value);
+      return "applied";
+    }
+    const resolved = select.value ?? '';
+    if (!hasEnabledOption(select, resolved)) return "option-not-found";
+    typeIntoTarget(win, select, resolved);
+    return "applied";
+  }
+  if (tag === 'option') {
+    const option = el as HTMLOptionElement;
+    let select: Element | null;
+    try {
+      select = typeof el.closest === 'function' ? el.closest('select') : null;
+    } catch {
+      select = null;
+    }
+    if (isOptionDisabled(option) || (select && (select as HTMLSelectElement).disabled === true)) {
+      return "disabled";
+    }
+    if (!select) return "no-owner-select";
+    const resolved = value === undefined ? option.value : value;
+    if (!hasEnabledOption(select as HTMLSelectElement, resolved)) return "option-not-found";
+    typeIntoTarget(win, select, resolved);
+    return "applied";
+  }
+  return "not-select";
+}
+
 interface FlowPreviewOptions {
   iframeWaitMs?: number;
   reload?: boolean;
@@ -1153,12 +1227,20 @@ export async function runFlowTest(
         continue;
       }
       if (step.action === 'click') {
-        const clickable = el as Element & { click?: () => void };
-        if (typeof clickable.click === 'function') {
-          clickable.click();
+        if (el.tagName.toLowerCase() === 'option') {
+          const outcome = applySelectValue(win, el, undefined);
+          if (outcome !== "applied") notes.push(selectStepNote(outcome, step));
         } else {
-          el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
+          const clickable = el as Element & { click?: () => void };
+          if (typeof clickable.click === 'function') {
+            clickable.click();
+          } else {
+            el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
+          }
         }
+      } else if (step.action === 'select') {
+        const outcome = applySelectValue(win, el, step.value);
+        if (outcome !== "applied") notes.push(selectStepNote(outcome, step));
       } else {
         (el as HTMLElement).focus?.();
         typeIntoTarget(win, el, step.value ?? '');

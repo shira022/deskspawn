@@ -1,4 +1,4 @@
-import type { FlowAssertion, FlowStep, FlowTestInput } from "./tools";
+import { FLOW_STEP_ACTIONS, type FlowAssertion, type FlowStep, type FlowTestInput } from "./tools";
 
 export interface FlowAssertionResult {
   label: string;
@@ -29,7 +29,6 @@ export const FLOW_IFRAME_UNAVAILABLE_NOTE = 'preview iframe not available';
 export const FLOW_HARNESS_BUSY_NOTE = 'flow harness busy';
 export const FLOW_PAYLOAD_REJECTED_NOTE = 'flow payload rejected';
 
-const FLOW_ACTIONS: readonly FlowStep['action'][] = ['click', 'type'];
 const FLOW_KINDS: readonly FlowAssertionResult['kind'][] = [
   'count',
   'text-contains',
@@ -140,7 +139,7 @@ function isValidFlowPayload(input: FlowTestInput): boolean {
   if (!Array.isArray(input.steps) || !Array.isArray(input.assertions)) return false;
   if (input.steps.length > FLOW_STEP_LIMIT || input.assertions.length > FLOW_ASSERTION_LIMIT) return false;
   for (const step of input.steps) {
-    if (!FLOW_ACTIONS.includes(step?.action)) return false;
+    if (!FLOW_STEP_ACTIONS.includes(step?.action)) return false;
   }
   for (const assertion of input.assertions) {
     if (!FLOW_KINDS.includes(assertion?.kind)) return false;

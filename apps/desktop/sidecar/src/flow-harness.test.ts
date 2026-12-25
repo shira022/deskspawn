@@ -581,7 +581,11 @@ interface FakeElement {
   tagName: string;
   textContent: string | null;
   value?: string;
+  disabled?: boolean;
+  options?: Array<{ value: string; disabled?: boolean }>;
   attrs: Record<string, string>;
+  parentElement?: FakeElement | null;
+  closest?: (selector: string) => FakeElement | null;
   click: () => void;
   focus: () => void;
   dispatchEvent: (event: { type: string }) => boolean;
@@ -591,14 +595,27 @@ interface FakeElement {
 
 function fakeElement(
   tagName: string,
-  opts: { text?: string | null; attrs?: Record<string, string>; value?: string; getAttribute?: (name: string) => string | null } = {},
+  opts: {
+    text?: string | null;
+    attrs?: Record<string, string>;
+    value?: string;
+    disabled?: boolean;
+    options?: Array<{ value: string; disabled?: boolean }>;
+    getAttribute?: (name: string) => string | null;
+    parentElement?: FakeElement | null;
+    closest?: (selector: string) => FakeElement | null;
+  } = {},
 ): FakeElement {
   const listeners: Record<string, Array<() => void>> = {};
   const el: FakeElement = {
     tagName,
     textContent: opts.text === undefined ? "" : opts.text,
     value: opts.value,
+    disabled: opts.disabled,
+    options: opts.options,
     attrs: opts.attrs ?? {},
+    parentElement: opts.parentElement,
+    closest: opts.closest,
     click: () => { for (const fn of listeners.click ?? []) fn(); },
     focus: () => {},
     dispatchEvent: (event) => {
@@ -610,7 +627,8 @@ function fakeElement(
     },
     getAttribute: opts.getAttribute ?? ((name) => (Object.prototype.hasOwnProperty.call(el.attrs, name) ? el.attrs[name] : null)),
   };
-  if (tagName.toLowerCase() === "input") {
+  const tag = tagName.toLowerCase();
+  if (tag === "input" || tag === "select") {
     Object.defineProperty(el, "value", {
       configurable: true,
       get: () => (el as FakeElement & { _value?: string })._value ?? opts.value ?? "",
@@ -620,8 +638,7 @@ function fakeElement(
   return el;
 }
 
-function matchesOne(el: FakeElement, selector: string): boolean {
-  const sel = selector.trim();
+function matchesSimple(el: FakeElement, sel: string): boolean {
   if (!sel) return false;
   if (sel.startsWith("#")) return el.attrs.id === sel.slice(1);
   if (sel.startsWith("[")) {
@@ -635,6 +652,21 @@ function matchesOne(el: FakeElement, selector: string): boolean {
     return el.tagName.toLowerCase() === tagAttr[1].toLowerCase() && el.attrs[tagAttr[2]] === tagAttr[3];
   }
   return el.tagName.toLowerCase() === sel.toLowerCase();
+}
+
+function matchesOne(el: FakeElement, selector: string): boolean {
+  const sel = selector.trim();
+  if (!sel) return false;
+  if (/\s+/.test(sel)) {
+    const parts = sel.split(/\s+/);
+    let owner: FakeElement | null | undefined = el;
+    for (let i = parts.length - 1; i >= 0 && owner; i--) {
+      if (!matchesSimple(owner, parts[i])) return false;
+      owner = owner.parentElement;
+    }
+    return true;
+  }
+  return matchesSimple(el, sel);
 }
 
 interface FakeStorage {
@@ -673,6 +705,18 @@ function createHarness(
     get value(): string { return this._value; }
     set value(v: string) { this._value = v; }
   }
+  class FakeSelect {
+    _value = "";
+    options?: Array<{ value: string; disabled?: boolean }>;
+    get value(): string { return this._value; }
+    set value(v: string) {
+      if (this.options && !this.options.some((o) => o.value === v && o.disabled !== true)) {
+        this._value = "";
+        return;
+      }
+      this._value = v;
+    }
+  }
   const win = {
     document: doc,
     parent: {
@@ -688,7 +732,7 @@ function createHarness(
     MouseEvent: FakeEvent,
     HTMLInputElement: FakeInput,
     HTMLTextAreaElement: FakeInput,
-    HTMLSelectElement: FakeInput,
+    HTMLSelectElement: FakeSelect,
     requestAnimationFrame: (cb: () => void) => { setTimeout(cb, 0); },
     sessionStorage: opts.sessionStorage ?? makeStorage(),
     console: {
@@ -909,6 +953,199 @@ describe("FLOW_HARNESS_SCRIPT", () => {
     expect(events).toEqual(["input", "change"]);
     expect(reply).toMatchObject({ id: "req-2", ran: true, passed: false, failures: ["input value"] });
     expect(reply.notes).toContain("flow target not found: text=");
+  });
+
+  it("select action sets a select's value and fires input and change", async () => {
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food" }],
+    });
+    const events: string[] = [];
+    select.addEventListener("input", () => { events.push("input"); });
+    select.addEventListener("change", () => { events.push("change"); });
+    const h = createHarness([select]);
+
+    h.emit(req("select-action", {
+      steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+      assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(select.value).toBe("food");
+    expect(events).toEqual(["input", "change"]);
+    expect(reply).toMatchObject({ id: "select-action", ran: true, passed: true });
+  });
+
+  it("repairs a legacy click on an option by selecting the owner select without clicking the option", async () => {
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food" }],
+    });
+    const option = fakeElement("option", {
+      attrs: { value: "food" },
+      value: "food",
+      parentElement: select,
+      closest: (selector: string) => (selector === "select" ? select : null),
+    });
+    let optionClicks = 0;
+    const events: string[] = [];
+    option.addEventListener("click", () => { optionClicks++; });
+    select.addEventListener("change", () => { events.push("change"); });
+    const h = createHarness([select, option]);
+
+    h.emit(req("option-click-repair", {
+      steps: [{ action: "click", target: 'select[name="category"] option[value="food"]' }],
+      assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(select.value).toBe("food");
+    expect(events).toEqual(["change"]);
+    expect(optionClicks).toBe(0);
+    expect(reply).toMatchObject({ id: "option-click-repair", ran: true, passed: true });
+  });
+
+  it("applies an option inside an optgroup via the parentElement chain", async () => {
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food" }],
+    });
+    const optgroup = fakeElement("optgroup", { attrs: { label: "Meals" }, parentElement: select });
+    const option = fakeElement("option", {
+      attrs: { value: "food" },
+      value: "food",
+      parentElement: optgroup,
+    });
+    const events: string[] = [];
+    select.addEventListener("change", () => { events.push("change"); });
+    const h = createHarness([select, optgroup, option]);
+
+    h.emit(req("optgroup-option", {
+      steps: [{ action: "select", target: 'option[value="food"]', value: "food" }],
+      assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(select.value).toBe("food");
+    expect(events).toEqual(["change"]);
+    expect(reply).toMatchObject({ id: "optgroup-option", ran: true, passed: true, notes: [] });
+  });
+
+  it("notes an option inside a disabled optgroup without changing the value", async () => {
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food" }],
+    });
+    const optgroup = fakeElement("optgroup", {
+      attrs: { label: "Meals" },
+      disabled: true,
+      parentElement: select,
+    });
+    const optionTarget = 'option[value="food"]';
+    const option = fakeElement("option", {
+      attrs: { value: "food" },
+      value: "food",
+      parentElement: optgroup,
+    });
+    const h = createHarness([select, optgroup, option]);
+
+    h.emit(req("disabled-optgroup-option", {
+      steps: [{ action: "select", target: optionTarget, value: "food" }],
+      assertions: [{ label: "root present", kind: "not-blank" }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(select.value).toBe("");
+    expect(reply.notes).toContain(`flow target disabled: ${optionTarget}`);
+  });
+
+  it("notes a disabled option and a disabled select without changing the value", async () => {
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "",
+      options: [{ value: "" }, { value: "food", disabled: true }],
+    });
+    const optionTarget = 'option[value="food"]';
+    const option = fakeElement("option", {
+      attrs: { value: "food" },
+      value: "food",
+      disabled: true,
+      parentElement: select,
+      closest: (selector: string) => (selector === "select" ? select : null),
+    });
+    const lockedTarget = 'select[name="locked"]';
+    const locked = fakeElement("select", {
+      attrs: { name: "locked" },
+      value: "food",
+      disabled: true,
+      options: [{ value: "food" }],
+    });
+    const h = createHarness([select, option, locked]);
+
+    h.emit(req("disabled-targets", {
+      steps: [
+        { action: "select", target: optionTarget, value: "food" },
+        { action: "select", target: lockedTarget, value: "other" },
+      ],
+      assertions: [{ label: "root present", kind: "not-blank" }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(select.value).toBe("");
+    expect(locked.value).toBe("food");
+    expect(reply.notes).toContain(`flow target disabled: ${optionTarget}`);
+    expect(reply.notes).toContain(`flow target disabled: ${lockedTarget}`);
+  });
+
+  it("notes an option without an owning select", async () => {
+    const optionTarget = 'option[value="food"]';
+    const h = createHarness([fakeElement("option", { attrs: { value: "food" }, value: "food" })]);
+
+    h.emit(req("orphan-option", {
+      steps: [{ action: "select", target: optionTarget, value: "food" }],
+      assertions: [{ label: "root present", kind: "not-blank" }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(reply.notes).toContain(`flow target has no owning select: ${optionTarget}`);
+  });
+
+  it("notes a select action on a non-select element", async () => {
+    const button = fakeElement("button", { attrs: { id: "danger" }, text: "Delete" });
+    let clicks = 0;
+    button.addEventListener("click", () => { clicks++; });
+    const h = createHarness([button]);
+
+    h.emit(req("not-select", {
+      steps: [{ action: "select", target: "#danger", value: "food" }],
+      assertions: [{ label: "root present", kind: "not-blank" }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(clicks).toBe(0);
+    expect(reply.notes).toContain("flow select target is not a <select> or <option>: #danger");
+  });
+
+  it("notes an unknown option value without changing the select value", async () => {
+    const select = fakeElement("select", {
+      attrs: { name: "category" },
+      value: "food",
+      options: [{ value: "" }, { value: "food" }],
+    });
+    const h = createHarness([select]);
+
+    h.emit(req("unknown-option", {
+      steps: [{ action: "select", target: 'select[name="category"]', value: "bogus" }],
+      assertions: [{ label: "root present", kind: "not-blank" }],
+    }));
+
+    const reply = await waitForReply(h.replies);
+    expect(select.value).toBe("food");
+    expect(reply.notes).toContain("flow select option not found: bogus");
   });
 
   it("ignores a duplicate in-flight id and replies busy to a different id", async () => {

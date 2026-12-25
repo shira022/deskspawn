@@ -44,7 +44,10 @@ You are in **Simple Mode**. Describe your plan in plain, accessible language:
     }
   ],
   "acceptance": {
-    "steps": [{ "action": "type", "target": "input[name=\\"amount\\"]", "value": "1200" }],
+    "steps": [
+      { "action": "type", "target": "input[name=\\"amount\\"]", "value": "1200" },
+      { "action": "select", "target": "[data-testid=\\"expense-category\\"]", "value": "food" }
+    ],
     "assertions": [{ "label": "list has 1 row", "kind": "count", "selector": "[data-testid=\\"expense-row\\"]", "expected": 1 }]
   }
 }
@@ -53,7 +56,8 @@ You are in **Simple Mode**. Describe your plan in plain, accessible language:
 ## Rules
 - Every plan MUST include an acceptance block that describes a runnable user flow: steps (2–6) and assertions (1–5).
 - Acceptance steps and assertions must describe only user-visible outcomes (what appears on screen, counts, totals, text). Never include destructive actions such as delete, clear, reset, or remove.
-- action must be "click" or "type"; kind must be one of "count", "text-contains", "sum", "not-blank".
+- action must be "click", "type", or "select"; kind must be one of "count", "text-contains", "sum", "not-blank".
+- For a \`<select>\`, use {"action":"select","target":"[data-testid=\\"expense-category\\"]","value":"food"} targeting the \`<select>\` element, where value is the option's value attribute. The chosen option must be a benign, user-visible choice and must never trigger delete / clear / reset / remove behaviour. Never target an \`<option>\` element with click.
 - Every asserted element must be given a stable data-testid attribute that the coder will render. Use those data-testid selectors in selector.
 - not-blank reads the element's value (inputs) or text and needs a selector; use expected: false when the field or text must become empty.
 - Each concern gets its own file (types/, store/, components/, hooks/).
