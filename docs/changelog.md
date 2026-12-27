@@ -5,6 +5,19 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.7.1 — 2026-12-27
+
+**Runtime flow gate fixes:**
+
+- 🎯 Flow-gate steps now drive `<select>` elements correctly: the harness sets the value and dispatches
+  the change event instead of clicking an `<option>` that is never rendered, and an explicit empty
+  value is honoured (#292, #293).
+- 🪟 The gate reaches the desktop preview again: the preview iframe keeps its harness while the DB
+  inspector panel is open, the shell waits for the preview to render before acting, and a missing
+  iframe is reported instead of stalling until the timeout (#276, #279, #280).
+- 🔁 The generated app's API server restarts when a generation rewrites `src/server.ts`, scoped to the
+  active preview and serialized so rapid edits do not race (#289).
+
 ## v0.7.0 — 2026-12-23
 
 **Runtime verification for generated apps + a desktop database inspector:**

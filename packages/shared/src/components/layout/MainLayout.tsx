@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useSyncExternalStore } from "react";
 import { useTranslation, Trans } from "react-i18next";
 import { useAppStore } from "../../store/useAppStore";
 import { ChatPanel } from "../chat/ChatPanel";
@@ -42,6 +42,11 @@ import { Separator } from "../ui/separator";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { AiConfigDialog } from "../settings/AiConfigDialog";
 import { isDesktopEnv } from "../../lib/platform";
+import {
+  getRightPane,
+  setRightPane,
+  subscribeRightPane,
+} from "../../lib/preview/pane";
 import type { ProviderKind, ThemeMode } from "../../types";
 import type { LanguageCode } from "../../lib/languages";
 import {
@@ -115,7 +120,7 @@ export function MainLayout() {
   const [showNewApp, setShowNewApp] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showAiConfig, setShowAiConfig] = useState(false);
-  const [rightPane, setRightPane] = useState<"preview" | "db">("preview");
+  const rightPane = useSyncExternalStore(subscribeRightPane, getRightPane);
 
   const settings = useAppStore((s) => s.settings);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);

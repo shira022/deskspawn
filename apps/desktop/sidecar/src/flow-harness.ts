@@ -106,7 +106,7 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
 
   function isValidStep(step) {
     if (!isPlainObject(step)) return false;
-    if (step.action !== 'click' && step.action !== 'type') return false;
+    if (step.action !== 'click' && step.action !== 'type' && step.action !== 'select') return false;
     if (!isValidString(step.target)) return false;
     if (step.value !== undefined && !isValidString(step.value)) return false;
     return true;
@@ -263,6 +263,71 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
     el.dispatchEvent(new win.Event('change', { bubbles: true }));
   }
 
+  function optionDisabled(el) {
+    if (el.disabled === true) return true;
+    var parent = el.parentElement;
+    while (parent) {
+      var tag = parent.tagName ? parent.tagName.toLowerCase() : '';
+      if (tag === 'select') break;
+      if (tag === 'optgroup' && parent.disabled === true) return true;
+      parent = parent.parentElement;
+    }
+    return false;
+  }
+
+  function hasEnabledOption(select, value) {
+    var options = select.options;
+    if (!options) return false;
+    for (var i = 0; i < options.length; i++) {
+      if (options[i].value === value && !optionDisabled(options[i])) return true;
+    }
+    return false;
+  }
+
+  function findSelectOwner(el) {
+    var owner = el.closest ? el.closest('select') : null;
+    if (owner) return owner;
+    var parent = el.parentElement;
+    while (parent) {
+      if (parent.tagName && parent.tagName.toLowerCase() === 'select') return parent;
+      parent = parent.parentElement;
+    }
+    return null;
+  }
+
+  function selectStepNote(outcome, step) {
+    if (outcome === 'disabled') return 'flow target disabled: ' + step.target;
+    if (outcome === 'not-select') return 'flow select target is not a <select> or <option>: ' + step.target;
+    if (outcome === 'no-owner-select') return 'flow target has no owning select: ' + step.target;
+    return 'flow select option not found: ' + (step.value === undefined || step.value === null ? '' : step.value);
+  }
+
+  function selectOwnerValue(win, el, value) {
+    var tag = el.tagName.toLowerCase();
+    if (tag === 'select') {
+      if (el.disabled === true) return 'disabled';
+      if (value !== undefined) {
+        if (!hasEnabledOption(el, value)) return 'option-not-found';
+        typeIntoTarget(win, el, value);
+        return 'applied';
+      }
+      var current = el.value === undefined ? '' : el.value;
+      if (!hasEnabledOption(el, current)) return 'option-not-found';
+      typeIntoTarget(win, el, current);
+      return 'applied';
+    }
+    if (tag === 'option') {
+      var select = findSelectOwner(el);
+      if (optionDisabled(el) || (select && select.disabled === true)) return 'disabled';
+      if (!select) return 'no-owner-select';
+      var resolved = value === undefined ? el.value : value;
+      if (!hasEnabledOption(select, resolved)) return 'option-not-found';
+      typeIntoTarget(win, select, resolved);
+      return 'applied';
+    }
+    return 'not-select';
+  }
+
   window.addEventListener('message', function (event) {
     if (event.source !== window.parent) return;
     if (ALLOWED_ORIGINS.indexOf(event.origin) === -1) return;
@@ -311,11 +376,18 @@ export const FLOW_HARNESS_SCRIPT: string = `(function () {
             continue;
           }
           if (step.action === 'click') {
-            if (typeof el.click === 'function') {
+            if (el.tagName.toLowerCase() === 'option') {
+              var clickOutcome = selectOwnerValue(window, el, undefined);
+              if (clickOutcome !== 'applied') notes.push(selectStepNote(clickOutcome, step));
+            } else if (typeof el.click === 'function') {
               el.click();
             } else {
               el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
             }
+          } else if (step.action === 'select') {
+            if (typeof el.focus === 'function') el.focus();
+            var selectOutcome = selectOwnerValue(window, el, step.value);
+            if (selectOutcome !== 'applied') notes.push(selectStepNote(selectOutcome, step));
           } else {
             if (typeof el.focus === 'function') el.focus();
             typeIntoTarget(window, el, step.value === undefined ? '' : step.value);

@@ -17,6 +17,7 @@ import { loadApiKey } from "../lib/storage";
 import i18n from "../lib/i18n";
 import { calculateCost } from "../lib/cost";
 import { resolveModelCompat } from "../engine/model-capabilities";
+import { setRightPane } from "../lib/preview/pane";
 
 // ── Lazy engine loading ───────────────────────────────────────────────────────
 
@@ -1013,6 +1014,11 @@ export function useChatStream(): UseChatStreamReturn {
             onPhaseStart: async (_phase) => {
               // visual_qa フェーズ開始前にプレビューを最新のコードに同期する
               if (_phase === "visual_qa") {
+                try {
+                  setRightPane("preview");
+                } catch {
+                  // best-effort — do not block visual QA on pane switching
+                }
                 try {
                   const { previewManager } = await import("../lib/preview");
                   const pid = useAppStore.getState().currentAppId;

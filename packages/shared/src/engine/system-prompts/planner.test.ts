@@ -80,4 +80,12 @@ describe("plannerPrompt", () => {
     expect(result).toContain("text-contains");
     expect(result).toContain("destructive actions such as delete, clear, reset, or remove");
   });
+
+  it("documents the select action and forbids clicking option elements", () => {
+    const result = plannerPrompt();
+    expect(result).toContain('"action":"select"');
+    expect(result).toContain('[data-testid=\\"expense-category\\"]');
+    expect(result).toContain("must never trigger delete / clear / reset / remove behaviour");
+    expect(result).toContain("Never target an `<option>` element with click.");
+  });
 });

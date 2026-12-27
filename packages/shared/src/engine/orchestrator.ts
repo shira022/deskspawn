@@ -20,7 +20,7 @@ import { verifierPrompt } from "./system-prompts/verifier";
 import { visualQAPrompt } from "./system-prompts/visual-qa";
 import type { Phase, Usage } from "@deskspawn/ai-core";
 import type { PipelineTierLevel } from "../types";
-import { FlowTestInputSchema, type FlowAssertion, type FlowStep, type FlowTestInput } from "./tools";
+import { FLOW_STEP_ACTIONS, FlowTestInputSchema, type FlowAssertion, type FlowStep, type FlowTestInput } from "./tools";
 
 // ── Timeouts ──────────────────────────────────────────────────────────────────
 
@@ -308,7 +308,6 @@ function formatPlanContext(plan: Record<string, unknown>): string {
   return parts.join("\n");
 }
 
-const FLOW_ACTIONS: readonly FlowStep['action'][] = ['click', 'type'];
 const FLOW_KINDS: readonly FlowAssertion['kind'][] = ['count', 'text-contains', 'sum', 'not-blank'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -324,7 +323,7 @@ export function extractAcceptance(plan: Record<string, unknown> | null): FlowTes
   const steps: FlowStep[] = [];
   for (const raw of acceptance.steps) {
     if (!isRecord(raw)) return null;
-    if (!FLOW_ACTIONS.includes(raw.action as FlowStep['action'])) return null;
+    if (!FLOW_STEP_ACTIONS.includes(raw.action as FlowStep['action'])) return null;
     if (typeof raw.target !== 'string' || !raw.target) return null;
     if (raw.value !== undefined && typeof raw.value !== 'string') return null;
     const step: FlowStep = { action: raw.action as FlowStep['action'], target: raw.target };

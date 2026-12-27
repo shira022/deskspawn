@@ -253,6 +253,24 @@ describe("tools", () => {
     it("is registered as run_flow_test with an informative description", () => {
       expect(tools.run_flow_test).toBe(runFlowTestTool);
       expect(runFlowTestTool.description).toMatch(/clicking|typing|assert|visible|action/i);
+      expect(runFlowTestTool.description).toMatch(/clicking\/typing\/selecting/);
+    });
+
+    it("accepts a select step with or without value and rejects unknown actions", () => {
+      const selectWithValue = {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+        assertions: validInput.assertions,
+      };
+      expect(FlowTestInputSchema.safeParse(selectWithValue).success).toBe(true);
+      expect(params(runFlowTestTool).safeParse(selectWithValue).success).toBe(true);
+      expect(FlowTestInputSchema.safeParse({
+        ...selectWithValue,
+        steps: [{ action: "select", target: 'select[name="category"]' }],
+      }).success).toBe(true);
+      expect(FlowTestInputSchema.safeParse({
+        ...selectWithValue,
+        steps: [{ action: "hover", target: 'select[name="category"]' }],
+      }).success).toBe(false);
     });
 
     it("parses valid steps and assertions", () => {

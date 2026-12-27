@@ -1482,6 +1482,21 @@ describe("extractAcceptance", () => {
     expect(extractAcceptance({ acceptance: valid })).toEqual(valid);
   });
 
+  it("accepts a select step and preserves its option value", () => {
+    const steps = [
+      { action: "type", target: 'input[name="amount"]', value: "1200" },
+      { action: "select", target: 'select[name="category"]', value: "food" },
+    ];
+    const accepted = extractAcceptance({ acceptance: { ...valid, steps } });
+    expect(accepted).not.toBeNull();
+    expect(accepted!.steps).toEqual(steps);
+    expect(accepted!.steps[1].value).toBe("food");
+
+    expect(extractAcceptance({
+      acceptance: { ...valid, steps: [{ action: "drag", target: "#item", value: "food" }] },
+    })).toBeNull();
+  });
+
   it("returns null for missing or malformed acceptance", () => {
     expect(extractAcceptance(null)).toBeNull();
     expect(extractAcceptance({})).toBeNull();

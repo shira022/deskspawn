@@ -18,7 +18,13 @@ vi.mock("../lib/storage", () => ({
 vi.mock("html2canvas", () => ({ default: vi.fn() }));
 vi.mock("pixelmatch", () => ({ default: vi.fn() }));
 
-import { evaluateFlowAssertion, resolveFlowTarget, runFlowTest } from "./tool-executors";
+import {
+  evaluateFlowAssertion,
+  FLOW_PREVIEW_NOT_READY_NOTE,
+  resolveFlowTarget,
+  runFlowTest,
+} from "./tool-executors";
+import { getRightPane, setRightPane } from "../lib/preview/pane";
 import type { FlowAssertion, FlowTestInput } from "./tools";
 
 function mountFixture(): Document {
@@ -250,19 +256,24 @@ function mountSameOriginIframe(): HTMLIFrameElement {
     configurable: true,
     value: `${window.location.origin}/`,
   });
+  iframe.contentDocument!.body.innerHTML = '<div id="root"><div>ready</div></div>';
   return iframe;
 }
 
 describe("runFlowTest", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+    setRightPane("preview");
   });
 
   it("returns ran: false when no preview iframe exists", async () => {
-    const result = await runFlowTest({
-      steps: [{ action: "click", target: "text=Save entry" }],
-      assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
-    });
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "text=Save entry" }],
+        assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+      },
+      { iframeWaitMs: 10, reload: false },
+    );
     expect(result).toEqual({
       ran: false,
       passed: false,
@@ -287,16 +298,16 @@ describe("runFlowTest", () => {
     const iframe = document.createElement("iframe");
     iframe.id = "preview-iframe";
     document.body.appendChild(iframe);
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
 
     iframe.src = "about:blank";
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
 
     iframe.src = "about:blank#x";
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
 
     iframe.src = "javascript:void(0)";
-    expect(await runFlowTest(criteria)).toEqual(expected);
+    expect(await runFlowTest(criteria, { reload: false })).toEqual(expected);
   });
 
   it("reports failed assertion labels and captured console errors", async () => {
@@ -305,10 +316,13 @@ describe("runFlowTest", () => {
     doc.body.innerHTML = '<p data-testid="status">ready</p>';
     (iframe.contentWindow as unknown as { __deskspawn_errors: string[] }).__deskspawn_errors = ["boom"];
 
-    const result = await runFlowTest({
-      steps: [{ action: "click", target: "text=Save entry" }],
-      assertions: [{ label: "missing row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
-    });
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "text=Save entry" }],
+        assertions: [{ label: "missing row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+      },
+      { reload: false },
+    );
 
     expect(result.ran).toBe(true);
     expect(result.passed).toBe(false);
@@ -325,10 +339,13 @@ describe("runFlowTest", () => {
     const clickSpy = vi.fn();
     doc.getElementById("danger")!.addEventListener("click", clickSpy);
 
-    await runFlowTest({
-      steps: [{ action: "click", target: "text=" }],
-      assertions: [{ label: "has button", kind: "count", selector: "#danger", expected: 1 }],
-    });
+    await runFlowTest(
+      {
+        steps: [{ action: "click", target: "text=" }],
+        assertions: [{ label: "has button", kind: "count", selector: "#danger", expected: 1 }],
+      },
+      { reload: false },
+    );
 
     expect(clickSpy).not.toHaveBeenCalled();
   });
@@ -348,10 +365,13 @@ describe("runFlowTest", () => {
     });
     try {
       const result = await Promise.race([
-        runFlowTest({
-          steps: [{ action: "click", target: "#add" }],
-          assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
-        }),
+        runFlowTest(
+          {
+            steps: [{ action: "click", target: "#add" }],
+            assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
+          },
+          { reload: false },
+        ),
         guard,
       ]);
       expect(result.ran).toBe(true);
@@ -359,5 +379,391 @@ describe("runFlowTest", () => {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  it("switches from the DB pane to preview and runs when the iframe mounts shortly after", async () => {
+    setRightPane("db");
+    const promise = runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
+      },
+      { iframeWaitMs: 500, reload: false },
+    );
+
+    setTimeout(() => {
+      const iframe = mountSameOriginIframe();
+      iframe.contentDocument!.body.innerHTML = '<button id="add">Add</button>';
+    }, 60);
+
+    const result = await promise;
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(getRightPane()).toBe("preview");
+  });
+
+  it("waits for the preview to render before running steps", async () => {
+    const iframe = mountSameOriginIframe();
+    const root = iframe.contentDocument!.getElementById("root")!;
+    root.innerHTML = "";
+
+    setTimeout(() => {
+      root.innerHTML = '<button id="add">Add</button><div data-testid="row">1</div>';
+    }, 40);
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "row", kind: "count", selector: "[data-testid='row']", expected: 1 }],
+      },
+      { reload: false, readyTimeoutMs: 1000, renderPollIntervalMs: 20, renderFallbackWaitMs: 10 },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(result.results[0]).toMatchObject({ label: "row", passed: true });
+  });
+
+  it("returns not-run instead of failed when the preview never renders", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"></div><button id="danger">Delete everything</button>';
+    const clickSpy = vi.fn();
+    doc.getElementById("danger")!.addEventListener("click", clickSpy);
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: "#danger" }],
+        assertions: [{ label: "no danger", kind: "count", selector: "#danger", expected: 0 }],
+      },
+      { reload: false, readyTimeoutMs: 120, renderPollIntervalMs: 20 },
+    );
+
+    expect(result).toEqual({
+      ran: false,
+      passed: false,
+      results: [],
+      failures: [],
+      notes: [FLOW_PREVIEW_NOT_READY_NOTE],
+    });
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
+
+  it("select action sets the select value and dispatches change", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" data-testid="category">
+          <option value="">--</option>
+          <option value="food">Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const events: string[] = [];
+    select.addEventListener("input", () => events.push("input"));
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+        assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("food");
+    expect(events).toContain("input");
+    expect(events).toContain("change");
+  });
+
+  it("select action honours an explicit empty value for a placeholder option", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" data-testid="category">
+          <option value="">選択してください</option>
+          <option value="food" selected>食費</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    expect(select.value).toBe("food");
+    const events: string[] = [];
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "" }],
+        assertions: [{ label: "category cleared", kind: "not-blank", selector: 'select[name="category"]', expected: false }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("");
+    expect(events).toContain("change");
+    expect(result.notes).toEqual([]);
+  });
+
+  it("repairs a legacy click on an option by selecting the owning select", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" data-testid="category">
+          <option value="">--</option>
+          <option value="food">Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const option = doc.querySelector('select[name="category"] option[value="food"]') as HTMLOptionElement;
+    let optionClicks = 0;
+    const events: string[] = [];
+    option.addEventListener("click", () => { optionClicks++; });
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "click", target: 'select[name="category"] option[value="food"]' }],
+        assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("food");
+    expect(events).toContain("change");
+    expect(optionClicks).toBe(0);
+  });
+
+  it("selects an option inside an optgroup and fires change", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <optgroup label="Meals"><option value="food">Food</option></optgroup>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const events: string[] = [];
+    select.addEventListener("change", () => events.push("change"));
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+        assertions: [{ label: "category selected", kind: "not-blank", selector: 'select[name="category"]' }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
+    expect(select.value).toBe("food");
+    expect(events).toContain("change");
+    expect(result.notes).toEqual([]);
+  });
+
+  it("notes a disabled option without changing the select value", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <option value="food" disabled>Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const target = 'select[name="category"] option[value="food"]';
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target, value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("");
+    expect(result.notes).toContain(`flow target disabled: ${target}`);
+  });
+
+  it("notes an option inside a disabled optgroup without changing the select value", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <optgroup label="Meals" disabled><option value="food">Food</option></optgroup>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    const target = 'option[value="food"]';
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target, value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("");
+    expect(result.notes).toContain(`flow target disabled: ${target}`);
+  });
+
+  it("notes a disabled select without changing the select value", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category" disabled>
+          <option value="">--</option>
+          <option value="food">Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("");
+    expect(result.notes).toContain("flow target disabled: select[name=\"category\"]");
+  });
+
+  it("notes a detached option with no owning select without throwing", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"><option id="detached" value="food">Food</option></div>';
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: "#detached", value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(result.notes).toContain("flow target has no owning select: #detached");
+  });
+
+  it("notes a select action on a non-select element", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"><button id="danger">Delete</button></div>';
+    let clicks = 0;
+    doc.getElementById("danger")!.addEventListener("click", () => { clicks++; });
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: "#danger", value: "food" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(clicks).toBe(0);
+    expect(result.notes).toContain("flow select target is not a <select> or <option>: #danger");
+  });
+
+  it("notes an unknown option value and keeps the previous selection", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = `
+      <div id="root">
+        <select name="category">
+          <option value="">--</option>
+          <option value="food" selected>Food</option>
+        </select>
+      </div>`;
+    const select = doc.querySelector('select[name="category"]') as HTMLSelectElement;
+    expect(select.value).toBe("food");
+
+    const result = await runFlowTest(
+      {
+        steps: [{ action: "select", target: 'select[name="category"]', value: "bogus" }],
+        assertions: [{ label: "root present", kind: "count", selector: "#root", expected: 1 }],
+      },
+      { reload: false },
+    );
+
+    expect(result.ran).toBe(true);
+    expect(select.value).toBe("food");
+    expect(result.notes).toContain("flow select option not found: bogus");
+  });
+
+  it("still clicks buttons and types into inputs normally", async () => {
+    const iframe = mountSameOriginIframe();
+    const doc = iframe.contentDocument!;
+    doc.body.innerHTML = '<div id="root"><input id="amount" /><button id="add">Add</button></div>';
+    const input = doc.getElementById("amount") as HTMLInputElement;
+    const button = doc.getElementById("add") as HTMLButtonElement;
+    let clicks = 0;
+    button.addEventListener("click", () => { clicks++; });
+
+    const result = await runFlowTest(
+      {
+        steps: [
+          { action: "type", target: "#amount", value: "42" },
+          { action: "click", target: "#add" },
+        ],
+        assertions: [{ label: "amount filled", kind: "not-blank", selector: "#amount" }],
+      },
+      { reload: false },
+    );
+
+    expect(result.passed).toBe(true);
+    expect(input.value).toBe("42");
+    expect(clicks).toBe(1);
+  });
+
+  it("reloads the iframe and waits for its load event before running steps", async () => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "preview-iframe";
+    document.body.appendChild(iframe);
+    Object.defineProperty(iframe, "src", {
+      configurable: true,
+      writable: true,
+      value: `${window.location.origin}/`,
+    });
+    iframe.contentDocument!.body.innerHTML = '<div id="root"><button id="add">Add</button></div>';
+
+    let settled = false;
+    const promise = runFlowTest(
+      {
+        steps: [{ action: "click", target: "#add" }],
+        assertions: [{ label: "has button", kind: "count", selector: "#add", expected: 1 }],
+      },
+      { readyTimeoutMs: 1000, renderPollIntervalMs: 20 },
+    ).then((result) => {
+      settled = true;
+      return result;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+
+    iframe.dispatchEvent(new Event("load"));
+    const result = await promise;
+    expect(result.ran).toBe(true);
+    expect(result.passed).toBe(true);
   });
 });

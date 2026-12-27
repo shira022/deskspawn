@@ -355,18 +355,33 @@ describe("DesktopPreviewManager syncAndReload()", () => {
     expect(JSON.parse(String(syncCalls[0][1]?.body))).toEqual({ appId: "app-1" });
     expect(syncStates.length).toBeGreaterThan(1);
     expect(syncStates[syncStates.length - 1].status).toBe("ready");
+    expect(
+      syncStates[syncStates.length - 1].logs.some((l) =>
+        l.includes("Preview sync failed (network/timeout)"),
+      ),
+    ).toBe(true);
   });
 
-  it("does not wait for a stalled /api/preview/sync before reporting ready", async () => {
+  it("waits for the /api/preview/sync fetch to settle before resolving", async () => {
     const manager = new DesktopPreviewManager();
     await bootReady(manager, "app-1");
     const syncStates: PreviewState[] = [];
     manager.onStateChange((s) => syncStates.push(s));
 
-    vi.mocked(sidecarFetch).mockReturnValue(new Promise<Response>(() => {}));
-    await manager.syncAndReload("app-1");
+    let resolveSync!: (r: Response) => void;
+    const syncPromise = new Promise<Response>((resolve) => {
+      resolveSync = resolve;
+    });
+    vi.mocked(sidecarFetch).mockReturnValue(syncPromise);
 
+    let settled = false;
+    const reloadPromise = manager.syncAndReload("app-1").then(() => { settled = true; });
     expect(vi.mocked(sidecarFetch).mock.calls[0][0]).toBe("/api/preview/sync");
+    expect(settled).toBe(false);
+
+    resolveSync(jsonResponse(200, { synced: 0, desktopDirect: true }));
+    await reloadPromise;
+    expect(settled).toBe(true);
     expect(syncStates[syncStates.length - 1].status).toBe("ready");
   });
 
@@ -398,5 +413,148 @@ describe("DesktopPreviewManager syncAndReload()", () => {
     expect(JSON.parse(String(syncCalls[0][1]?.body))).toEqual({ appId: "app-2" });
     expect(manager.appId).toBe("app-2");
     expect(manager.url).toBe("http://localhost:5174/");
+  });
+});
+
+describe("DesktopPreviewManager syncForErrors()", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function bootReady(manager: DesktopPreviewManager, appId: string): Promise<void> {
+    vi.mocked(sidecarFetch)
+      .mockResolvedValueOnce(jsonResponse(200, { url: "http://localhost:5174/", port: 5174 }))
+      .mockResolvedValueOnce(jsonResponse(200, { ready: true, port: 5174 }));
+    await manager.boot(appId);
+    vi.clearAllMocks();
+  }
+
+  it("does not resolve until the /api/preview/sync fetch settles", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+
+    let resolveSync!: (r: Response) => void;
+    const syncPromise = new Promise<Response>((resolve) => {
+      resolveSync = resolve;
+    });
+    vi.mocked(sidecarFetch).mockReturnValueOnce(syncPromise);
+
+    let settled = false;
+    const syncForErrorsPromise = manager
+      .syncForErrors("app-1")
+      .then(() => { settled = true; });
+
+    expect(vi.mocked(sidecarFetch).mock.calls[0][0]).toBe("/api/preview/sync");
+    expect(settled).toBe(false);
+
+    resolveSync(jsonResponse(200, { synced: 0, desktopDirect: true }));
+    await syncForErrorsPromise;
+    expect(settled).toBe(true);
+  });
+
+  it("logs when the sync response reports apiRestarted: true", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const states = trackState(manager);
+
+    vi.mocked(sidecarFetch).mockResolvedValueOnce(
+      jsonResponse(200, { apiRestarted: true }),
+    );
+    await manager.syncForErrors("app-1");
+
+    const syncCalls = vi.mocked(sidecarFetch).mock.calls;
+    expect(syncCalls).toHaveLength(1);
+    expect(syncCalls[0][0]).toBe("/api/preview/sync");
+    expect(syncCalls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(JSON.parse(String(syncCalls[0][1]?.body))).toEqual({ appId: "app-1" });
+    expect(states[states.length - 1].logs.some((l) => l.includes("restarted"))).toBe(true);
+  });
+});
+
+describe("DesktopPreviewManager sync responses", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function bootReady(manager: DesktopPreviewManager, appId: string): Promise<void> {
+    vi.mocked(sidecarFetch)
+      .mockResolvedValueOnce(jsonResponse(200, { url: "http://localhost:5174/", port: 5174 }))
+      .mockResolvedValueOnce(jsonResponse(200, { ready: true, port: 5174 }));
+    await manager.boot(appId);
+    vi.clearAllMocks();
+  }
+
+  it("logs a non-OK sync response (500) and its error without rejecting syncForErrors or syncAndReload", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const states = trackState(manager);
+
+    vi.mocked(sidecarFetch).mockResolvedValue(jsonResponse(500, { error: "boom" }));
+    await expect(manager.syncForErrors("app-1")).resolves.toBeUndefined();
+    expect(
+      states[states.length - 1].logs.some((l) =>
+        l.includes("Preview sync failed (500)") && l.includes("boom"),
+      ),
+    ).toBe(true);
+
+    await expect(manager.syncAndReload("app-1")).resolves.toBeUndefined();
+    expect(
+      states[states.length - 1].logs.filter((l) => l.includes("Preview sync failed (500)")),
+    ).toHaveLength(2);
+    expect(states[states.length - 1].status).toBe("ready");
+  });
+
+  it("logs apiError and apiStopped from a successful sync response", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const states = trackState(manager);
+
+    vi.mocked(sidecarFetch).mockResolvedValueOnce(
+      jsonResponse(200, { apiStopped: true, apiError: "API server restart failed" }),
+    );
+    await manager.syncForErrors("app-1");
+
+    const logs = states[states.length - 1].logs;
+    expect(logs.some((l) => l.includes("API server stopped"))).toBe(true);
+    expect(logs.some((l) => l.includes("Preview sync: API server restart failed"))).toBe(true);
+  });
+
+  it("logs apiIgnored when the sync targets a non-active preview", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const states = trackState(manager);
+
+    vi.mocked(sidecarFetch).mockResolvedValueOnce(
+      jsonResponse(200, { apiIgnored: true, apiChanged: false }),
+    );
+    await manager.syncForErrors("app-1");
+
+    expect(
+      states[states.length - 1].logs.some((l) =>
+        l.includes("Preview sync ignored (not the active preview)"),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not reject syncForErrors when sidecarFetch rejects and logs the failure", async () => {
+    const manager = new DesktopPreviewManager();
+    await bootReady(manager, "app-1");
+    const states = trackState(manager);
+
+    vi.mocked(sidecarFetch).mockRejectedValueOnce(new Error("sidecar unreachable"));
+    await expect(manager.syncForErrors("app-1")).resolves.toBeUndefined();
+    expect(
+      states[states.length - 1].logs.some((l) =>
+        l.includes("Preview sync failed (network/timeout)"),
+      ),
+    ).toBe(true);
   });
 });
