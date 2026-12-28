@@ -681,6 +681,47 @@ describe("R15: ランタイムフロー未検証を成功と報告しない", ()
     expect(stale).toContain("検証で問題が指摘され、修正を適用しました");
     expect(stale).not.toContain("動作検証に失敗");
   });
+
+  it("日本語: flowNote があれば実行時検証が走らなかった理由を出す", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 0,
+      flowVerdict: "not-run", flowNote: "preview not ready",
+    });
+    expect(out).toContain("preview not ready");
+    expect(out).toContain("走りませんでした");
+  });
+
+  it("英語: flowNote があれば flow gate did not run と理由を出す", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en", stepErrorCount: 0,
+      flowVerdict: "not-run", flowNote: "preview not ready",
+    });
+    expect(out).toContain("flow gate did not run: preview not ready");
+  });
+
+  it("flowNote が無ければ既存の未検証の文言を保つ", () => {
+    const ja = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 0, flowVerdict: "not-run",
+    });
+    expect(ja).not.toContain("走りませんでした");
+    expect(ja).toContain("生成完了（動作未検証）— 画面の表示確認のみで、ボタン操作などの動作は検証していません。");
+
+    const en = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "en", stepErrorCount: 0, flowVerdict: "not-run",
+    });
+    expect(en).not.toContain("flow gate did not run");
+    expect(en).toContain("Generated — runtime behaviour not verified (only the rendered screen was checked).");
+  });
+
+  it("ツールエラーがあっても flowNote の理由を出す", () => {
+    const out = summarizePipelineResult(clean(), {
+      simpleMode: true, language: "ja", stepErrorCount: 1,
+      stepErrorTools: ["get_errors"], flowVerdict: "not-run", flowNote: "preview not ready",
+    });
+    expect(out).toContain("get_errors");
+    expect(out).toContain("preview not ready");
+    expect(out).toContain("走りませんでした");
+  });
 });
 
 describe("R16: ランタイムフロー検証の失敗をアサーション名とともに報告する", () => {
