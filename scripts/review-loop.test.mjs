@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { initState, parseComment, renderComment, reviewFingerprints } from './lib/review-loop.mjs';
+import { initState, parseComment, renderComment, reviewFingerprints, validateState } from './lib/review-loop.mjs';
 import { buildSteps } from './lib/verify-steps.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -347,4 +347,164 @@ test('parseComment returns null for a state block missing maxIterations', () => 
   const state = initState({ slug: 'unit', branch: 'feat/unit', pr: 1 });
   delete state.maxIterations;
   assert.equal(parseComment(renderComment(state)), null);
+});
+
+function commentFile(name, state) {
+  const file = join(root, `${name}.txt`);
+  writeFileSync(file, renderComment(state), 'utf8');
+  return file;
+}
+
+test('init rejects a negative pr without creating a state file', () => {
+  const res = runCli(['init', '--slug', 'bad-pr', '--branch', 'feat/bad-pr', '--pr', '-1']);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /^ERROR: /);
+  assert.match(res.stderr, /pr/);
+  assert.equal(existsSync(artifact('bad-pr')), false);
+});
+
+test('init rejects a whitespace-only branch without creating a state file', () => {
+  const res = runCli(['init', '--slug', 'bad-branch', '--branch', '   ', '--pr', '1']);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /^ERROR: /);
+  assert.match(res.stderr, /branch/);
+  assert.equal(existsSync(artifact('bad-branch')), false);
+});
+
+test('init rejects non-integer or zero budget options', () => {
+  for (const [name, extra] of [
+    ['bad-max-zero', ['--max-iterations', '0']],
+    ['bad-max-float', ['--max-iterations', '1.5']],
+    ['bad-stuck-zero', ['--stuck-threshold', '0']],
+    ['bad-stuck-text', ['--stuck-threshold', 'abc']],
+  ]) {
+    const res = init(name, extra);
+    assert.equal(res.status, 2, `${name}: ${res.stderr}`);
+    assert.match(res.stderr, /^ERROR: /);
+    assert.equal(existsSync(artifact(name)), false);
+  }
+});
+
+test('init stores a trimmed branch and always produces a state passing validateState', () => {
+  for (const [name, extra] of [
+    ['valid-default', []],
+    ['valid-trim', ['--branch', '  feat/trimmed  ', '--pr', '0', '--max-iterations', '2', '--stuck-threshold', '3']],
+  ]) {
+    const args = ['init', '--slug', name, '--branch', `feat/${name}`, '--pr', '7', ...extra];
+    const res = runCli(args);
+    assert.equal(res.status, 0, res.stderr);
+    const state = JSON.parse(readFileSync(artifact(name), 'utf8'));
+    assert.deepEqual(validateState(state), []);
+    assert.equal(state.branch, name === 'valid-trim' ? 'feat/trimmed' : `feat/${name}`);
+  }
+  assert.deepEqual(
+    validateState(initState({ slug: 'unit', branch: 'feat/unit', pr: 0 })),
+    [],
+  );
+});
+
+function validReviewEntry() {
+  return {
+    iteration: 1,
+    overall: 'changes_requested',
+    timestamp: '2026-12-29T00:00:00.000Z',
+    fingerprints: [{ fingerprint: 'abc123', label: 'security:src/a.ts:bad input' }],
+  };
+}
+
+test('import-comment rejects reviews containing null and leaves state usable for record review', () => {
+  assert.equal(init('bad-review-null').status, 0);
+  assert.equal(recordJson('bad-review-null', 'verify', 'brn-v', verifyReport('pass')).stdout.trim(), 'review');
+  const bytesBefore = readFileSync(artifact('bad-review-null'));
+  const state = JSON.parse(bytesBefore.toString('utf8'));
+  state.reviews = [null];
+  const res = runCli(['import-comment', '--slug', 'bad-review-null', '--file', commentFile('brn-comment', state)]);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /^ERROR: /);
+  assert.match(res.stderr, /reviews\[0\]/);
+  assert.deepEqual(readFileSync(artifact('bad-review-null')), bytesBefore);
+
+  const review = recordJson('bad-review-null', 'review', 'brn-r', reviewReport('approved', []));
+  assert.equal(review.status, 0, review.stderr);
+  assert.equal(review.stdout.trim(), 'merge');
+});
+
+test('import-comment rejects history containing null', () => {
+  assert.equal(init('bad-history-null').status, 0);
+  const bytesBefore = readFileSync(artifact('bad-history-null'));
+  const state = JSON.parse(bytesBefore.toString('utf8'));
+  state.history = [null];
+  const res = runCli(['import-comment', '--slug', 'bad-history-null', '--file', commentFile('bhn-comment', state)]);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /^ERROR: /);
+  assert.match(res.stderr, /history\[0\]/);
+  assert.deepEqual(readFileSync(artifact('bad-history-null')), bytesBefore);
+});
+
+test('import-comment rejects a review entry missing fingerprints', () => {
+  assert.equal(init('bad-review-fp').status, 0);
+  const bytesBefore = readFileSync(artifact('bad-review-fp'));
+  const state = JSON.parse(bytesBefore.toString('utf8'));
+  const entry = validReviewEntry();
+  delete entry.fingerprints;
+  state.reviews = [entry];
+  const res = runCli(['import-comment', '--slug', 'bad-review-fp', '--file', commentFile('brf-comment', state)]);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /^ERROR: /);
+  assert.match(res.stderr, /reviews\[0\] fingerprints/);
+  assert.deepEqual(readFileSync(artifact('bad-review-fp')), bytesBefore);
+});
+
+test('validateState accepts a complete state and rejects malformed nested fields', () => {
+  const good = initState({ slug: 'unit', branch: 'feat/unit', pr: 1 });
+  good.history.push({
+    at: '2026-12-29T00:00:01.000Z',
+    event: 'verify',
+    from: 'verify',
+    to: 'review',
+    detail: 'pass',
+  });
+  good.reviews.push(validReviewEntry());
+  good.lastVerify = { overall: 'pass', timestamp: '2026-12-29T00:00:01.000Z' };
+  good.lastReview = {
+    overall: 'changes_requested',
+    iteration: 1,
+    timestamp: '2026-12-29T00:00:02.000Z',
+  };
+  good.stuck = [];
+  assert.deepEqual(validateState(good), []);
+  assert.equal(parseComment(renderComment(good)) !== null, true);
+
+  const cases = [
+    ['history[0] null', (s) => { s.history[0] = null; }, /history\[0\]/],
+    ['history[0] empty at', (s) => { s.history[0].at = '  '; }, /history\[0\] at/],
+    ['history[0] empty event', (s) => { s.history[0].event = ''; }, /history\[0\] event/],
+    ['history[0] empty to', (s) => { s.history[0].to = ''; }, /history\[0\] to/],
+    ['history[0] non-string detail', (s) => { delete s.history[0].detail; }, /history\[0\] detail/],
+    ['history[0] invalid from', (s) => { s.history[0].from = 3; }, /history\[0\] from/],
+    ['reviews[0] null', (s) => { s.reviews[0] = null; }, /reviews\[0\]/],
+    ['reviews[0] bad iteration', (s) => { s.reviews[0].iteration = 0; }, /reviews\[0\] iteration/],
+    ['reviews[0] bad overall', (s) => { s.reviews[0].overall = 'pass'; }, /reviews\[0\] overall/],
+    ['reviews[0] empty timestamp', (s) => { s.reviews[0].timestamp = ''; }, /reviews\[0\] timestamp/],
+    ['reviews[0] missing fingerprints', (s) => { delete s.reviews[0].fingerprints; }, /reviews\[0\] fingerprints/],
+    ['reviews[0] null fingerprint item', (s) => { s.reviews[0].fingerprints = [null]; }, /reviews\[0\] fingerprints\[0\]/],
+    ['reviews[0] empty fingerprint', (s) => { s.reviews[0].fingerprints[0].fingerprint = ''; }, /fingerprint/],
+    ['reviews[0] empty label', (s) => { s.reviews[0].fingerprints[0].label = ' '; }, /label/],
+    ['lastVerify non-object', (s) => { s.lastVerify = 'pass'; }, /lastVerify/],
+    ['lastVerify bad overall', (s) => { s.lastVerify.overall = 'unknown'; }, /lastVerify overall/],
+    ['lastVerify empty timestamp', (s) => { s.lastVerify.timestamp = ''; }, /lastVerify timestamp/],
+    ['lastReview non-object', (s) => { s.lastReview = []; }, /lastReview/],
+    ['lastReview bad overall', (s) => { s.lastReview.overall = 'pass'; }, /lastReview overall/],
+    ['lastReview bad iteration', (s) => { s.lastReview.iteration = 0; }, /lastReview iteration/],
+    ['lastReview empty timestamp', (s) => { s.lastReview.timestamp = ''; }, /lastReview timestamp/],
+    ['stuck non-array', (s) => { s.stuck = {}; }, /stuck/],
+  ];
+  for (const [name, mutate, pattern] of cases) {
+    const state = structuredClone(good);
+    mutate(state);
+    const errors = validateState(state);
+    assert.notEqual(errors.length, 0, name);
+    assert.ok(errors.some((error) => pattern.test(error)), `${name}: ${errors.join('; ')}`);
+    assert.equal(parseComment(renderComment(state)), null, name);
+  }
 });
