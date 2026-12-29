@@ -12,7 +12,8 @@
     "preview": "pnpm --filter web preview",
     "test:e2e": "playwright test",
     "test:e2e:real": "playwright test e2e/desktop.spec.ts && node scripts/clean-test-results.mjs",
-    "test:scripts": "node --test \"scripts/**/*.test.mjs\""
+    "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
+    "verify": "node scripts/verify.mjs"
   },
   "engines": {
     "node": ">=20"

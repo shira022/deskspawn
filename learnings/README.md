@@ -54,3 +54,4 @@ for promotion).
 | Date | Topic | Promoted to |
 |---|---|---|
 | 2026-12-13 | agent-harness-audit | `docs/adr/021-agent-harness-agentskills.md`, `AGENTS.md` |
+| 2026-12-29 | review-loop-harness | `docs/adr/028-review-loop-harness.md`, `verify`/`review`/`fix` skills |
