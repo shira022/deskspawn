@@ -154,9 +154,11 @@ FIX → VERIFY → REVIEW
 ### Iteration budget and escalation
 
 The budget is not remembered by the agent; it lives in `.agents/artifacts/loop-<slug>.json`
-(`--max-iterations`, default 5, and `--stuck-threshold`, default 5). Recording a review that spends
-the budget or repeats the same issue fingerprint mistakes for `--stuck-threshold` consecutive reviews
-moves the state to `escalated` and writes `.agents/artifacts/escalation-<slug>.json`
+(`--max-iterations`, default 5, and `--stuck-threshold`, default 5). Entering `fix` always consumes
+one iteration — a failed verify does too — so the state's `iteration` is the fix round you are about
+to write. Recording a review that spends the budget or repeats the same issue fingerprint mistakes
+for `--stuck-threshold` consecutive reviews moves the state to `escalated` and writes
+`.agents/artifacts/escalation-<slug>.json`
 (`reason: "iteration-limit"` or `"stuck-issue"`, plus the offending fingerprints and the review
 history). Do not edit the state file to get another round — an escalation is a human decision.
 

@@ -2,6 +2,7 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { assertSlug } from './lib/review-loop.mjs';
 import { buildReport, buildSteps, runSteps } from './lib/verify-steps.mjs';
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -68,6 +69,12 @@ function main(argv) {
     console.log(HELP);
     return 0;
   }
+  if (options.slug !== undefined) {
+    const slugError = assertSlug(options.slug);
+    if (slugError) {
+      throw new UsageError(slugError);
+    }
+  }
   const root = resolve(options.root || process.env.DESKSPAWN_REVIEW_LOOP_ROOT || DEFAULT_ROOT);
   const rust = Boolean(options.rust);
   let steps = buildSteps({ rust });
@@ -100,6 +107,7 @@ function main(argv) {
   const slug = options.slug || 'verify';
   const jsonMode = Boolean(options.json);
   const results = runSteps(steps, {
+    baseCwd: root,
     log: (line) => {
       if (!jsonMode) {
         console.log(line);

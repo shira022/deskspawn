@@ -1,12 +1,13 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseComment, renderComment, reviewFingerprints } from './lib/review-loop.mjs';
+import { initState, parseComment, renderComment, reviewFingerprints } from './lib/review-loop.mjs';
+import { buildSteps } from './lib/verify-steps.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CLI = join(REPO_ROOT, 'scripts', 'review-loop.mjs');
@@ -52,7 +53,11 @@ function reviewReport(overall, issues = []) {
 }
 
 function verifyReport(overall) {
-  return { overall, stages: { lint: { status: overall } } };
+  const stages = {};
+  for (const [index, step] of buildSteps().entries()) {
+    stages[step.id] = { status: overall === 'fail' && index === 0 ? 'fail' : 'pass' };
+  }
+  return { overall, stages };
 }
 
 function recordJson(slug, kind, name, value) {
@@ -225,4 +230,121 @@ test('reviewFingerprints is stable across case and whitespace changes and parseC
   assert.equal(parseComment('## Review loop\nNo state here'), null);
   const state = JSON.parse(readFileSync(artifact('comment'), 'utf8'));
   assert.deepEqual(parseComment(renderComment(state)), state);
+});
+
+test('failed verify enters fix at iteration 1 and a matching fix returns to verify', () => {
+  assert.equal(init('verify-fail-fix').status, 0);
+  const failed = recordJson('verify-fail-fix', 'verify', 'vff-v', verifyReport('fail'));
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.equal(failed.stdout.trim(), 'fix');
+  let state = JSON.parse(readFileSync(artifact('verify-fail-fix'), 'utf8'));
+  assert.equal(state.phase, 'fix');
+  assert.equal(state.iteration, 1);
+
+  const fixed = recordJson('verify-fail-fix', 'fix', 'vff-f', { iteration: 1, fixes: [], unresolved: [] });
+  assert.equal(fixed.status, 0, fixed.stderr);
+  assert.equal(fixed.stdout.trim(), 'verify');
+  state = JSON.parse(readFileSync(artifact('verify-fail-fix'), 'utf8'));
+  assert.equal(state.phase, 'verify');
+  assert.equal(state.iteration, 1);
+});
+
+test('record fix on a fix phase rejects a mismatched iteration and leaves state untouched', () => {
+  assert.equal(init('fix-mismatch').status, 0);
+  assert.equal(recordJson('fix-mismatch', 'verify', 'fm-v', verifyReport('fail')).stdout.trim(), 'fix');
+  const bytesBefore = readFileSync(artifact('fix-mismatch'));
+
+  const wrong = recordJson('fix-mismatch', 'fix', 'fm-bad', { iteration: 2, fixes: [], unresolved: [] });
+  assert.equal(wrong.status, 2);
+  assert.match(wrong.stderr, /fix log iteration 2 does not match state iteration 1/);
+  assert.deepEqual(readFileSync(artifact('fix-mismatch')), bytesBefore);
+});
+
+test('repeated verify failures spend the budget and escalate with reason iteration-limit', () => {
+  assert.equal(init('verify-limit', ['--max-iterations', '2', '--stuck-threshold', '10']).status, 0);
+  for (let i = 1; i <= 3; i += 1) {
+    const verify = recordJson('verify-limit', 'verify', 'vl-v', verifyReport('fail'));
+    assert.equal(verify.status, 0, verify.stderr);
+    assert.equal(verify.stdout.trim(), i === 3 ? 'escalated' : 'fix');
+    const state = JSON.parse(readFileSync(artifact('verify-limit'), 'utf8'));
+    assert.equal(state.iteration, i);
+    if (i < 3) {
+      const fixed = recordJson('verify-limit', 'fix', 'vl-f', { iteration: i, fixes: [], unresolved: [] });
+      assert.equal(fixed.status, 0, fixed.stderr);
+      assert.equal(fixed.stdout.trim(), 'verify');
+    }
+  }
+  const escalation = JSON.parse(readFileSync(join(root, '.agents', 'artifacts', 'escalation-verify-limit.json'), 'utf8'));
+  assert.equal(escalation.reason, 'iteration-limit');
+  assert.equal(escalation.iteration, 3);
+});
+
+test('import-comment rejects incomplete or slug-mismatched state without touching local state', () => {
+  assert.equal(init('import-guard').status, 0);
+  const bytesBefore = readFileSync(artifact('import-guard'));
+  const base = JSON.parse(bytesBefore.toString('utf8'));
+
+  const missingMax = structuredClone(base);
+  delete missingMax.maxIterations;
+  const missingMaxFile = join(root, 'comment-missing-max.txt');
+  writeFileSync(missingMaxFile, renderComment(missingMax), 'utf8');
+  const badMax = runCli(['import-comment', '--slug', 'import-guard', '--file', missingMaxFile]);
+  assert.equal(badMax.status, 2);
+  assert.match(badMax.stderr, /^ERROR: /);
+  assert.match(badMax.stderr, /maxIterations/);
+  assert.deepEqual(readFileSync(artifact('import-guard')), bytesBefore);
+
+  const missingStuck = structuredClone(base);
+  delete missingStuck.stuckThreshold;
+  const missingStuckFile = join(root, 'comment-missing-stuck.txt');
+  writeFileSync(missingStuckFile, renderComment(missingStuck), 'utf8');
+  const badStuck = runCli(['import-comment', '--slug', 'import-guard', '--file', missingStuckFile]);
+  assert.equal(badStuck.status, 2);
+  assert.match(badStuck.stderr, /^ERROR: /);
+  assert.match(badStuck.stderr, /stuckThreshold/);
+  assert.deepEqual(readFileSync(artifact('import-guard')), bytesBefore);
+
+  const otherSlug = structuredClone(base);
+  otherSlug.slug = 'other-slug';
+  const otherSlugFile = join(root, 'comment-other-slug.txt');
+  writeFileSync(otherSlugFile, renderComment(otherSlug), 'utf8');
+  const badSlug = runCli(['import-comment', '--slug', 'import-guard', '--file', otherSlugFile]);
+  assert.equal(badSlug.status, 2);
+  assert.match(badSlug.stderr, /other-slug/);
+  assert.match(badSlug.stderr, /import-guard/);
+  assert.deepEqual(readFileSync(artifact('import-guard')), bytesBefore);
+  assert.equal(existsSync(join(root, '.agents', 'artifacts', 'loop-other-slug.json')), false);
+});
+
+test('record verify rejects pass reports with skipped or missing base stages', () => {
+  assert.equal(init('verify-gate').status, 0);
+  const bytesBefore = readFileSync(artifact('verify-gate'));
+
+  const skipped = verifyReport('pass');
+  skipped.stages.lint.status = 'skipped';
+  const badSkipped = recordJson('verify-gate', 'verify', 'vg-skipped', skipped);
+  assert.equal(badSkipped.status, 2);
+  assert.match(badSkipped.stderr, /stage "lint" was skipped; a subset run cannot satisfy the verify gate/);
+  assert.deepEqual(readFileSync(artifact('verify-gate')), bytesBefore);
+
+  const missing = verifyReport('pass');
+  delete missing.stages.lint;
+  const badMissing = recordJson('verify-gate', 'verify', 'vg-missing', missing);
+  assert.equal(badMissing.status, 2);
+  assert.match(badMissing.stderr, /stage "lint" is missing from the verify report/);
+  assert.deepEqual(readFileSync(artifact('verify-gate')), bytesBefore);
+});
+
+test('init rejects a path-traversal slug and creates no file outside the artifacts dir', () => {
+  const bad = init('../x');
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /^ERROR: invalid slug "\.\.\/x"/);
+  assert.equal(existsSync(join(root, '.agents', 'x.json')), false);
+  assert.equal(existsSync(join(root, '.agents', 'artifacts', 'loop-..-x.json')), false);
+});
+
+test('parseComment returns null for a state block missing maxIterations', () => {
+  const state = initState({ slug: 'unit', branch: 'feat/unit', pr: 1 });
+  delete state.maxIterations;
+  assert.equal(parseComment(renderComment(state)), null);
 });

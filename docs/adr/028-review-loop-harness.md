@@ -31,7 +31,10 @@ execute, record or reject a step. Measured on 2026-12-29:
    `scripts/review-loop.mjs`. Phases are `verify → review → fix → verify` and terminal `merge` /
    `escalated`. The script owns: report schema validation, transition legality, iteration budget
    (`--max-iterations`, default 5), stuck detection (`--stuck-threshold`, default 5 consecutive
-   reviews carrying the same issue fingerprint) and escalation artifact creation.
+   reviews carrying the same issue fingerprint) and escalation artifact creation. Entering `fix`
+   always consumes one iteration — whether it came from a failed verify or from a
+   `changes_requested` review — so a `fix` phase always has `iteration >= 1` and a fix log always
+   has a valid iteration to match.
    It never calls an LLM and never touches git or the network: the phase work is still done by
    whichever agent (or human) loads the skill. That keeps the harness client-agnostic.
 2. **Issue identity is a fingerprint** — sha1 of `dimension:file:description` (normalised,

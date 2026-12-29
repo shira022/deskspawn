@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 
 const OUTPUT_LIMIT = 4000;
 const BLOCKER_LINES = 20;
@@ -57,11 +58,14 @@ function defaultRun(step) {
   };
 }
 
-export function runSteps(steps, { run = defaultRun, log = () => {} } = {}) {
+export function runSteps(steps, { run = defaultRun, log = () => {}, baseCwd } = {}) {
   const results = [];
   for (const step of steps) {
+    const effectiveStep = baseCwd
+      ? { ...step, cwd: step.cwd ? join(baseCwd, step.cwd) : baseCwd }
+      : step;
     const start = Date.now();
-    const raw = run(step) || {};
+    const raw = run(effectiveStep, effectiveStep.cwd) || {};
     const durationMs = Number.isFinite(raw.durationMs) ? raw.durationMs : Date.now() - start;
     const exitCode = Number.isFinite(raw.exitCode)
       ? raw.exitCode

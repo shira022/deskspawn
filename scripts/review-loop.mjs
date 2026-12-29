@@ -6,10 +6,12 @@ import {
   applyFix,
   applyReview,
   applyVerify,
+  assertSlug,
+  extractCommentState,
   initState,
   nextAction,
-  parseComment,
   renderComment,
+  validateState,
 } from './lib/review-loop.mjs';
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -98,14 +100,20 @@ function atomicWriteJson(filePath, value) {
 
 function loadState(root, slug) {
   const file = statePath(root, slug);
+  let state;
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    state = JSON.parse(readFileSync(file, 'utf8'));
   } catch (error) {
     if (error.code === 'ENOENT') {
       throw new UsageError(`no state found for slug "${slug}"`);
     }
     throw error;
   }
+  const errors = validateState(state);
+  if (errors.length > 0) {
+    failErrors(errors);
+  }
+  return state;
 }
 
 function readJsonInput(inputPath, root) {
@@ -163,6 +171,11 @@ function main(argv) {
   const command = positional[0];
   if (!command) {
     throw new UsageError('missing command');
+  }
+  const slug = required(options, 'slug');
+  const slugError = assertSlug(slug);
+  if (slugError) {
+    throw new UsageError(slugError);
   }
   const root = getRoot(options);
 
@@ -239,6 +252,12 @@ function main(argv) {
         failErrors(result.errors);
       }
       atomicWriteJson(file, result.state);
+      if (result.escalation) {
+        atomicWriteJson(
+          join(artifactsDir(root), `escalation-${slug}.json`),
+          result.escalation,
+        );
+      }
       console.log(result.state.phase);
       return;
     }
@@ -296,9 +315,16 @@ function main(argv) {
     if (text === undefined) {
       throw new UsageError(`comment file not found: "${filePath}"`);
     }
-    const state = parseComment(text);
+    const state = extractCommentState(text);
     if (!state) {
       throw new UsageError('no valid review-loop state block found in comment');
+    }
+    const errors = validateState(state);
+    if (errors.length > 0) {
+      failErrors(errors);
+    }
+    if (state.slug !== slug) {
+      throw new UsageError(`state slug "${state.slug}" does not match --slug "${slug}"`);
     }
     atomicWriteJson(statePath(root, slug), state);
     console.log(state.phase);

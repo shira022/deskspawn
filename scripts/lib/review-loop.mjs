@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 
+import { buildSteps } from './verify-steps.mjs';
+
 export const SCHEMA = 'review-loop/v1';
 export const PHASES = ['verify', 'review', 'fix', 'merge', 'escalated'];
 export const BLOCKING_SEVERITIES = ['critical', 'high', 'medium'];
+export const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 const VERIFY_OUTCOMES = ['pass', 'fail'];
@@ -28,6 +31,13 @@ export function isBlocking(severity) {
   return BLOCKING_SEVERITIES.includes(severity);
 }
 
+export function assertSlug(slug) {
+  if (typeof slug !== 'string' || !SLUG_PATTERN.test(slug)) {
+    return `invalid slug "${slug}"`;
+  }
+  return null;
+}
+
 export function initState({ slug, branch, pr, maxIterations = 5, stuckThreshold = 5, now } = {}) {
   const at = timestamp(now);
   return {
@@ -48,6 +58,42 @@ export function initState({ slug, branch, pr, maxIterations = 5, stuckThreshold 
   };
 }
 
+export function validateState(state) {
+  const errors = [];
+  if (!isObject(state)) {
+    return ['state must be an object'];
+  }
+  if (state.schema !== SCHEMA) {
+    errors.push(`state schema must be "${SCHEMA}"`);
+  }
+  for (const key of ['slug', 'branch', 'createdAt', 'updatedAt']) {
+    if (typeof state[key] !== 'string' || state[key].trim() === '') {
+      errors.push(`state ${key} must be a non-empty string`);
+    }
+  }
+  if (!PHASES.includes(state.phase)) {
+    errors.push(`state phase must be one of ${PHASES.join(', ')}`);
+  }
+  if (!Number.isInteger(state.iteration) || state.iteration < 0) {
+    errors.push('state iteration must be an integer >= 0');
+  }
+  if (!Number.isInteger(state.maxIterations) || state.maxIterations < 1) {
+    errors.push('state maxIterations must be an integer >= 1');
+  }
+  if (!Number.isInteger(state.stuckThreshold) || state.stuckThreshold < 1) {
+    errors.push('state stuckThreshold must be an integer >= 1');
+  }
+  if (!Number.isInteger(state.pr) || state.pr < 0) {
+    errors.push('state pr must be an integer >= 0');
+  }
+  for (const key of ['history', 'reviews']) {
+    if (!Array.isArray(state[key])) {
+      errors.push(`state ${key} must be an array`);
+    }
+  }
+  return errors;
+}
+
 export function validateVerifyReport(report) {
   const errors = [];
   if (!isObject(report)) {
@@ -60,8 +106,18 @@ export function validateVerifyReport(report) {
     errors.push('verify report stages must be an object');
   } else if (report.overall === 'pass') {
     for (const [name, stage] of Object.entries(report.stages)) {
-      if (isObject(stage) && stage.status === 'fail') {
+      const status = isObject(stage) ? stage.status : undefined;
+      if (status === 'fail') {
         errors.push(`verify report is self-contradictory: overall pass but stage "${name}" failed`);
+      } else if (status === 'skipped') {
+        errors.push(`stage "${name}" was skipped; a subset run cannot satisfy the verify gate`);
+      } else if (status !== 'pass') {
+        errors.push(`stage "${name}" must have status "pass"`);
+      }
+    }
+    for (const step of buildSteps()) {
+      if (!Object.hasOwn(report.stages, step.id)) {
+        errors.push(`stage "${step.id}" is missing from the verify report`);
       }
     }
   }
@@ -179,8 +235,14 @@ export function applyVerify(state, report, now) {
   const at = timestamp(now);
   const next = structuredClone(state);
   next.lastVerify = { overall: report.overall, timestamp: at };
-  appendHistory(next, 'verify', state.phase, report.overall === 'pass' ? 'review' : 'fix', report.overall, at);
-  return { state: next, errors: [] };
+  let phase = 'review';
+  if (report.overall === 'fail') {
+    next.iteration = state.iteration + 1;
+    phase = next.iteration > state.maxIterations ? 'escalated' : 'fix';
+  }
+  appendHistory(next, 'verify', state.phase, phase, report.overall, at);
+  const escalation = phase === 'escalated' ? createEscalation(next, 'iteration-limit', at) : null;
+  return { state: next, errors: [], escalation };
 }
 
 export function createEscalation(state, reason, now) {
@@ -346,7 +408,7 @@ export function renderComment(state) {
   ].join('\n');
 }
 
-export function parseComment(text) {
+export function extractCommentState(text) {
   if (typeof text !== 'string') {
     return null;
   }
@@ -364,17 +426,16 @@ export function parseComment(text) {
   }
   try {
     const parsed = JSON.parse(afterFence.slice(0, end));
-    if (!isObject(parsed) || parsed.schema !== SCHEMA) {
-      return null;
-    }
-    if (!PHASES.includes(parsed.phase) || typeof parsed.slug !== 'string') {
-      return null;
-    }
-    if (!Number.isInteger(parsed.iteration) || !Array.isArray(parsed.history) || !Array.isArray(parsed.reviews)) {
-      return null;
-    }
-    return parsed;
+    return isObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
+}
+
+export function parseComment(text) {
+  const parsed = extractCommentState(text);
+  if (!parsed || validateState(parsed).length > 0) {
+    return null;
+  }
+  return parsed;
 }

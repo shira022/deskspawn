@@ -23,6 +23,7 @@
   - `pnpm --filter deskspawn-desktop exec tsc -b --noEmit` → "No projects matched the filters", exit 0.
   - `ls .agents/artifacts/` → `.gitkeep` only.
   - `node --test scripts/review-loop.test.mjs scripts/verify.test.mjs` → 18 tests, 0 failed.
-  - `node scripts/verify.mjs --only version,harness` → `overall: pass`, accepted by `record verify`.
+  - `node scripts/verify.mjs --only lint` → a `skipped` stage whose report `record verify` rejects
+    (exit 2): a subset run cannot satisfy the verify gate.
 - **Promoted to**: `docs/adr/028-review-loop-harness.md`, `.agents/skills/{verify,review,fix}/SKILL.md`,
   `docs/agent-harness.md` §3.1.

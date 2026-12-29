@@ -90,6 +90,11 @@ node scripts/review-loop.mjs import-comment --slug <slug> --file <comment.md>
   `gh pr comment` / edit it with `gh api`; another session restores it with `import-comment`.
 - `record` validates the report before touching state: `approved` with a blocking issue, or
   `changes_requested` with none, is rejected (exit 2) and the state file is left unchanged.
+- Entering `fix` always consumes one iteration (a failed verify does too), so a `fix` phase always
+  has `iteration >= 1`. A pass verify report must contain all ten base stages and none of them
+  `skipped` — a `--only` subset run cannot satisfy the gate.
+- `import-comment` rejects a state that fails full shape validation or whose `slug` differs from
+  `--slug`; `--slug` must match `^[a-z0-9][a-z0-9._-]*$` in both CLIs.
 - Phases: `verify`, `review`, `fix`, terminal `merge` and `escalated`. An escalation writes
   `.agents/artifacts/escalation-<slug>.json` with the reason (`iteration-limit` or `stuck-issue`).
 - The script never runs a phase, calls an LLM or touches git. It answers "what is allowed next".

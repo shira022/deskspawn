@@ -38,7 +38,7 @@ skill listed `npx tsc --noEmit` and `npx eslint src/`, which silently do nothing
 ```bash
 node scripts/verify.mjs --slug <slug>          # run everything, write verify-report-<slug>.json
 node scripts/verify.mjs --slug <slug> --json   # same, machine-readable report on stdout
-node scripts/verify.mjs --only lint,test-web   # subset by stage id (debugging only)
+node scripts/verify.mjs --only lint,test-web   # subset by stage id (debugging only; not a gate pass)
 node scripts/verify.mjs --rust                 # also run cargo clippy + cargo test
 node scripts/verify.mjs --list                 # print stage ids
 ```
