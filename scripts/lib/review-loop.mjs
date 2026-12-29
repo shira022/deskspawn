@@ -17,6 +17,10 @@ function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
 function timestamp(now) {
   return now === undefined || now === null ? new Date().toISOString() : now;
 }
@@ -67,7 +71,7 @@ export function validateState(state) {
     errors.push(`state schema must be "${SCHEMA}"`);
   }
   for (const key of ['slug', 'branch', 'createdAt', 'updatedAt']) {
-    if (typeof state[key] !== 'string' || state[key].trim() === '') {
+    if (!isNonEmptyString(state[key])) {
       errors.push(`state ${key} must be a non-empty string`);
     }
   }
@@ -90,6 +94,93 @@ export function validateState(state) {
     if (!Array.isArray(state[key])) {
       errors.push(`state ${key} must be an array`);
     }
+  }
+  if (Array.isArray(state.history)) {
+    for (let i = 0; i < state.history.length; i += 1) {
+      const entry = state.history[i];
+      const path = `history[${i}]`;
+      if (!isObject(entry)) {
+        errors.push(`${path} must be an object`);
+        continue;
+      }
+      for (const key of ['at', 'event', 'to']) {
+        if (!isNonEmptyString(entry[key])) {
+          errors.push(`${path} ${key} must be a non-empty string`);
+        }
+      }
+      if (typeof entry.detail !== 'string') {
+        errors.push(`${path} detail must be a string`);
+      }
+      if (entry.from !== null && typeof entry.from !== 'string') {
+        errors.push(`${path} from must be a string or null`);
+      }
+    }
+  }
+  if (Array.isArray(state.reviews)) {
+    for (let i = 0; i < state.reviews.length; i += 1) {
+      const entry = state.reviews[i];
+      const path = `reviews[${i}]`;
+      if (!isObject(entry)) {
+        errors.push(`${path} must be an object`);
+        continue;
+      }
+      if (!Number.isInteger(entry.iteration) || entry.iteration < 1) {
+        errors.push(`${path} iteration must be an integer >= 1`);
+      }
+      if (!REVIEW_OUTCOMES.includes(entry.overall)) {
+        errors.push(`${path} overall must be one of ${REVIEW_OUTCOMES.join(', ')}`);
+      }
+      if (!isNonEmptyString(entry.timestamp)) {
+        errors.push(`${path} timestamp must be a non-empty string`);
+      }
+      if (!Array.isArray(entry.fingerprints)) {
+        errors.push(`${path} fingerprints must be an array`);
+      } else {
+        for (let j = 0; j < entry.fingerprints.length; j += 1) {
+          const item = entry.fingerprints[j];
+          const itemPath = `${path} fingerprints[${j}]`;
+          if (!isObject(item)) {
+            errors.push(`${itemPath} must be an object`);
+            continue;
+          }
+          for (const key of ['fingerprint', 'label']) {
+            if (!isNonEmptyString(item[key])) {
+              errors.push(`${itemPath} ${key} must be a non-empty string`);
+            }
+          }
+        }
+      }
+    }
+  }
+  if (state.lastVerify !== null && state.lastVerify !== undefined) {
+    if (!isObject(state.lastVerify)) {
+      errors.push('lastVerify must be an object');
+    } else {
+      if (!VERIFY_OUTCOMES.includes(state.lastVerify.overall)) {
+        errors.push('lastVerify overall must be "pass" or "fail"');
+      }
+      if (!isNonEmptyString(state.lastVerify.timestamp)) {
+        errors.push('lastVerify timestamp must be a non-empty string');
+      }
+    }
+  }
+  if (state.lastReview !== null && state.lastReview !== undefined) {
+    if (!isObject(state.lastReview)) {
+      errors.push('lastReview must be an object');
+    } else {
+      if (!REVIEW_OUTCOMES.includes(state.lastReview.overall)) {
+        errors.push(`lastReview overall must be one of ${REVIEW_OUTCOMES.join(', ')}`);
+      }
+      if (!Number.isInteger(state.lastReview.iteration) || state.lastReview.iteration < 1) {
+        errors.push('lastReview iteration must be an integer >= 1');
+      }
+      if (!isNonEmptyString(state.lastReview.timestamp)) {
+        errors.push('lastReview timestamp must be a non-empty string');
+      }
+    }
+  }
+  if (state.stuck !== undefined && !Array.isArray(state.stuck)) {
+    errors.push('stuck must be an array');
   }
   return errors;
 }
@@ -298,19 +389,16 @@ export function applyReview(state, report, now) {
   const next = structuredClone(state);
   const fingerprints = reviewFingerprints(report);
   const overall = report.overall;
-  let iteration = state.iteration;
+  const iteration = state.iteration + 1;
   let phase;
   let escalation = null;
 
   if (overall === 'approved') {
     phase = 'merge';
+  } else if (iteration > state.maxIterations) {
+    phase = 'escalated';
   } else {
-    iteration += 1;
-    if (iteration > state.maxIterations) {
-      phase = 'escalated';
-    } else {
-      phase = 'fix';
-    }
+    phase = 'fix';
   }
 
   next.iteration = iteration;

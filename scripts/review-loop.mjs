@@ -64,9 +64,13 @@ function integerOption(options, key, defaultValue, fallback = null) {
   if (options[key] === undefined) {
     return fallback === null ? defaultValue : fallback;
   }
-  const value = Number(options[key]);
-  if (!Number.isInteger(value)) {
-    throw new UsageError(`${key} must be an integer`);
+  const raw = options[key];
+  if (!/^\d+$/.test(raw)) {
+    throw new UsageError(`${key} must be a non-negative integer`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new UsageError(`${key} must be a safe integer`);
   }
   return value;
 }
@@ -181,7 +185,10 @@ function main(argv) {
 
   if (command === 'init') {
     const slug = required(options, 'slug');
-    const branch = required(options, 'branch');
+    const branch = required(options, 'branch').trim();
+    if (branch === '') {
+      throw new UsageError('branch must be a non-empty string');
+    }
     const pr = integerOption(options, 'pr', 0);
     const maxIterations = integerOption(options, 'max-iterations', 5);
     const stuckThreshold = integerOption(options, 'stuck-threshold', 5);
@@ -204,6 +211,10 @@ function main(argv) {
       }
     }
     const state = initState({ slug, branch, pr, maxIterations, stuckThreshold });
+    const errors = validateState(state);
+    if (errors.length > 0) {
+      failErrors(errors);
+    }
     atomicWriteJson(file, state);
     console.log(state.phase);
     return;

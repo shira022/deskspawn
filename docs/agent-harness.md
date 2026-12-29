@@ -98,6 +98,8 @@ node scripts/review-loop.mjs import-comment --slug <slug> --file <comment.md>
 - Phases: `verify`, `review`, `fix`, terminal `merge` and `escalated`. An escalation writes
   `.agents/artifacts/escalation-<slug>.json` with the reason (`iteration-limit` or `stuck-issue`).
 - The script never runs a phase, calls an LLM or touches git. It answers "what is allowed next".
+- `merge` is terminal: a change made after approval starts a new loop (new slug), it is not a
+  transition back to `verify`.
 
 Typecheck note: `pnpm --filter <pkg> exec tsc -b --noEmit` is the correct form for both apps. Plain
 `tsc --noEmit` silently does nothing in this monorepo, and the desktop package is named `desktop`
