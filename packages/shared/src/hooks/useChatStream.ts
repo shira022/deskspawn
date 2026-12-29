@@ -362,6 +362,8 @@ export interface SummarizeOptions {
   flowVerdict?: FlowVerdict;
   /** Human-readable names of failed flow assertions; empty when none failed. */
   flowFailures?: string[];
+  /** Reason the flow gate did not run; only meaningful when flowVerdict === 'not-run'. */
+  flowNote?: string;
   /** Unique tool names taken from error step-log entries. */
   stepErrorTools?: string[];
   /** ループを中断した理由。'aborted' はユーザーの停止操作。 */
@@ -389,6 +391,7 @@ export function summarizePipelineResult(
     qaVerdict = "current",
     flowVerdict = "not-run",
     flowFailures = [],
+    flowNote,
     stepErrorTools = [],
     interruptedBy,
     failedPhases = [],
@@ -448,6 +451,12 @@ export function summarizePipelineResult(
       : stepErrorTools.length > 0
         ? `ℹ️ **Status**: Tool errors occurred during generation: ${stepErrorTools.join(', ')} (the generation completed).\n`
         : `ℹ️ **Status**: ${stepErrorCount} tool error(s) occurred during generation, but the generation completed.\n`;
+    const flowNotRunLine =
+      typeof flowNote === "string" && flowNote.length > 0
+        ? isJa
+          ? `⚠️ **ステータス**: 生成完了（動作未検証）— 実行時検証が走りませんでした（理由: ${flowNote}）。画面の表示確認のみです。\n`
+          : `⚠️ **Status**: Generated — runtime behaviour not verified (flow gate did not run: ${flowNote}). Only the rendered screen was checked.\n`
+        : undefined;
 
     if (isJa) {
       parts.push("## 生成完了\n");
@@ -478,8 +487,12 @@ export function summarizePipelineResult(
         if (hasStepErrors) parts.push(stepErrorLine);
       } else if (hasStepErrors) {
         parts.push(stepErrorLine);
+        if (flowNotRunLine) parts.push(flowNotRunLine);
       } else {
-        parts.push("⚠️ **ステータス**: 生成完了（動作未検証）— 画面の表示確認のみで、ボタン操作などの動作は検証していません。\n");
+        parts.push(
+          flowNotRunLine ??
+            "⚠️ **ステータス**: 生成完了（動作未検証）— 画面の表示確認のみで、ボタン操作などの動作は検証していません。\n",
+        );
       }
 
       if (failedVerdict || staleVerdict) {
@@ -527,8 +540,12 @@ export function summarizePipelineResult(
         if (hasStepErrors) parts.push(stepErrorLine);
       } else if (hasStepErrors) {
         parts.push(stepErrorLine);
+        if (flowNotRunLine) parts.push(flowNotRunLine);
       } else {
-        parts.push("⚠️ **Status**: Generated — runtime behaviour not verified (only the rendered screen was checked).\n");
+        parts.push(
+          flowNotRunLine ??
+            "⚠️ **Status**: Generated — runtime behaviour not verified (only the rendered screen was checked).\n",
+        );
       }
 
       if (failedVerdict || staleVerdict) {
@@ -1083,7 +1100,7 @@ export function useChatStream(): UseChatStreamReturn {
             onFlowCheck: async (criteria) => {
               if (!criteria) return null;
               const result = await run_flow_test(criteria);
-              return { ran: result.ran, passed: result.passed, failures: result.failures };
+              return { ran: result.ran, passed: result.passed, failures: result.failures, notes: result.notes };
             },
           },
           isDesktopEnv(),
@@ -1140,6 +1157,7 @@ export function useChatStream(): UseChatStreamReturn {
             qaVerdict: pipelineResult.qaVerdict,
             flowVerdict: pipelineResult.flowVerdict,
             flowFailures: pipelineResult.flowFailures,
+            flowNote: pipelineResult.flowNote,
             stepErrorTools,
             interruptedBy: pipelineResult.interruptedBy,
             failedPhases: pipelineResult.failedPhases,

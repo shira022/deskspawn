@@ -190,6 +190,11 @@ export interface PipelineResult {
   flowVerdict: FlowVerdict;
   /** Human-readable names of failed flow assertions; empty when none failed. */
   flowFailures: string[];
+  /**
+   * Reason the runtime flow gate did not run (first note from the flow tool / hook),
+   * set only when flowVerdict === 'not-run'. Undefined when the tier has no flow gate.
+   */
+  flowNote?: string;
   /** ループを中断した理由。'aborted' はユーザーの停止操作。 */
   interruptedBy?: 'timeout' | 'aborted' | 'error';
   /** パイプライン中に成功したファイル変更が1つでもあったか。 */
@@ -208,7 +213,7 @@ export interface PipelineHooks {
   onContinuation?: (phase: Phase, round: number, maxRounds: number) => void;
   onCheckpoint?: (phase: Phase, checkpointId: string) => void;
   onTriageResult?: (result: { level: number; reason: string }) => void;
-  onFlowCheck?: (criteria: FlowTestInput | null) => Promise<{ ran: boolean; passed: boolean; failures: string[] } | null>;
+  onFlowCheck?: (criteria: FlowTestInput | null) => Promise<{ ran: boolean; passed: boolean; failures: string[]; notes?: string[] } | null>;
 }
 
 export interface PhaseRunResult {
@@ -369,7 +374,7 @@ function didApplyArtifactSucceed(output: unknown): boolean {
   return Array.isArray(result.filesChanged) && result.filesChanged.length > 0;
 }
 
-function didFlowRun(output: unknown): output is { ran: boolean; passed?: unknown; failures?: unknown } {
+function didFlowRun(output: unknown): output is { ran: boolean; passed?: unknown; failures?: unknown; notes?: unknown } {
   if (!output || typeof output !== "object") return false;
   return typeof (output as { ran?: unknown }).ran === "boolean";
 }
@@ -381,7 +386,7 @@ function makeStepCallback(
   collected: {
     toolCalls: Array<{ toolName: string; args: Record<string, unknown> }>;
     appliedChanges: boolean;
-    flow?: { ran: boolean; passed: boolean; failures: string[] };
+    flow?: { ran: boolean; passed: boolean; failures: string[]; notes?: string[] };
   },
 ) {
   return (event: any) => {
@@ -402,12 +407,15 @@ function makeStepCallback(
       if (tr?.toolName === "apply_artifact" && didApplyArtifactSucceed(tr.output)) {
         collected.appliedChanges = true;
       }
-      if (tr?.toolName === "run_flow_test" && didFlowRun(tr.output) && tr.output.ran === true) {
+      if (tr?.toolName === "run_flow_test" && didFlowRun(tr.output)) {
         collected.flow = {
-          ran: true,
+          ran: tr.output.ran === true,
           passed: tr.output.passed === true,
           failures: Array.isArray(tr.output.failures)
             ? tr.output.failures.filter((f: unknown): f is string => typeof f === 'string')
+            : [],
+          notes: Array.isArray(tr.output.notes)
+            ? tr.output.notes.filter((n: unknown): n is string => typeof n === 'string')
             : [],
         };
       }
@@ -448,7 +456,7 @@ export async function runPhase(
   const collected = {
     toolCalls: [] as Array<{ toolName: string; args: Record<string, unknown> }>,
     appliedChanges: false,
-    flow: undefined as { ran: boolean; passed: boolean; failures: string[] } | undefined,
+    flow: undefined as { ran: boolean; passed: boolean; failures: string[]; notes?: string[] } | undefined,
   };
   const onStepFinish = makeStepCallback(phase, stepManager, hooks, collected);
 
@@ -821,7 +829,7 @@ export async function runPipelineForLevel(
   let lastFileChangeIndex = -1;
   let lastVisualQaIndex = -1;
   let lastFlowIndex = -1;
-  let lastFlow: { ran: boolean; passed: boolean; failures: string[] } | null = null;
+  let lastFlow: { ran: boolean; passed: boolean; failures: string[]; notes?: string[] } | null = null;
   let interruptedBy: 'timeout' | 'aborted' | 'error' | undefined;
 
   while (phaseQueue.length > 0) {
@@ -1027,8 +1035,12 @@ export async function runPipelineForLevel(
 
   let flowVerdict: FlowVerdict = 'not-run';
   let flowFailures: string[] = [];
+  let flowNote: string | undefined;
   if (lastFlow) {
-    if (lastFlowIndex > lastFileChangeIndex) {
+    if (lastFlow.ran === false) {
+      flowVerdict = 'not-run';
+      flowNote = lastFlow.notes?.[0];
+    } else if (lastFlowIndex > lastFileChangeIndex) {
       if (lastFlow.passed) {
         flowVerdict = 'current';
       } else {
@@ -1040,17 +1052,22 @@ export async function runPipelineForLevel(
       if (!lastFlow.passed) flowFailures = lastFlow.failures;
     }
   } else if (interruptedBy === undefined) {
-    let hookResult: { ran: boolean; passed: boolean; failures: string[] } | null;
+    let hookResult: { ran: boolean; passed: boolean; failures: string[]; notes?: string[] } | null;
     try {
       hookResult = (await hooks?.onFlowCheck?.(extractAcceptance(plannerPlan))) ?? null;
     } catch {
       hookResult = null;
     }
-    if (hookResult?.ran && hookResult.passed) {
-      flowVerdict = 'current';
-    } else if (hookResult?.ran && !hookResult.passed) {
-      flowVerdict = 'failed';
-      flowFailures = hookResult.failures;
+    if (hookResult?.ran === true) {
+      if (hookResult.passed) {
+        flowVerdict = 'current';
+      } else {
+        flowVerdict = 'failed';
+        flowFailures = hookResult.failures;
+      }
+    } else if (hookResult) {
+      flowVerdict = 'not-run';
+      flowNote = hookResult.notes?.[0];
     }
   }
 
@@ -1062,6 +1079,7 @@ export async function runPipelineForLevel(
     qaVerdict,
     flowVerdict,
     flowFailures,
+    flowNote,
     interruptedBy,
     fileChangesApplied: lastFileChangeIndex !== -1,
   };
