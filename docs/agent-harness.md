@@ -25,6 +25,7 @@ This keeps context small and prevents a stale skill from steering unrelated work
 | Artifact | Produced by | Consumed by | Format |
 |---|---|---|---|
 | `plan-<slug>.json` | `plan` | `implement` | structured JSON |
+| `loop-<slug>.json` | `scripts/review-loop.mjs` | `verify`, `review`, `fix`, `merge` | structured JSON |
 | `verify-report-<slug>.json` | `verify` | `review`, `merge` | structured JSON |
 | `review-report-<slug>.json` | `review` | `fix` | structured JSON |
 | `fix-log-<slug>-<iter>.json` | `fix` | `verify` | structured JSON |
@@ -58,14 +59,49 @@ PLAN → IMPLEMENT → VERIFY → REVIEW ──→ FIX ──┐
 
 1. **PLAN** — `plan` skill; plan artifact; human approval.
 2. **IMPLEMENT** — `implement` skill; `<type>/*` branches; PRs into `develop`; CI must pass.
-3. **VERIFY** — `verify` skill; lint, typecheck, tests, build locally; verify-report artifact.
+3. **VERIFY** — `verify` skill; `node scripts/verify.mjs --slug <slug>` runs lint, typecheck, tests,
+   build, version and harness stages locally and writes the verify-report artifact.
 4. **REVIEW** — `review` skill in a fresh session; review-report artifact.
 5. **FIX** — `fix` skill in a session separate from the reviewer; loop back to VERIFY. Escalate to a
-   human at 5 iterations on the same issue.
+   human when the iteration budget (`--max-iterations`, default 5) is spent or when the same issue
+   fingerprint repeats for `--stuck-threshold` (default 5) consecutive reviews.
 6. **MERGE** — `merge` skill; `feature → develop` autonomously after CI, `develop → main` by humans.
 
+### 3.1 Loop harness (executable)
+
+The loop is a state machine, not a recollection. `scripts/review-loop.mjs` (logic in
+`scripts/lib/review-loop.mjs`) owns the transitions and rejects illegal ones, so any client — a fresh
+agent session, a different machine, a human — resumes from the same state.
+
+```bash
+node scripts/review-loop.mjs init --slug <slug> --branch <type>/<slug> --pr <number>
+node scripts/review-loop.mjs next --slug <slug>          # current action, hint and command
+node scripts/review-loop.mjs status --slug <slug> [--json]
+node scripts/review-loop.mjs record verify --slug <slug> --report <verify-report.json>
+node scripts/review-loop.mjs record review --slug <slug> --report <review-report.json>
+node scripts/review-loop.mjs record fix    --slug <slug> --log <fix-log-N.json>
+node scripts/review-loop.mjs comment-body --slug <slug>  # markdown for the PR state comment
+node scripts/review-loop.mjs import-comment --slug <slug> --file <comment.md>
+```
+
+- State file: `.agents/artifacts/loop-<slug>.json` (local working copy, git-ignored).
+- Canonical cross-machine copy: a PR comment that starts with `<!-- deskspawn-review-loop:state -->`
+  and carries the state in a `json review-loop` fenced block. Skills post it with
+  `gh pr comment` / edit it with `gh api`; another session restores it with `import-comment`.
+- `record` validates the report before touching state: `approved` with a blocking issue, or
+  `changes_requested` with none, is rejected (exit 2) and the state file is left unchanged.
+- Entering `fix` always consumes one iteration (a failed verify does too), so a `fix` phase always
+  has `iteration >= 1`. A pass verify report must contain all ten base stages and none of them
+  `skipped` — a `--only` subset run cannot satisfy the gate.
+- `import-comment` rejects a state that fails full shape validation or whose `slug` differs from
+  `--slug`; `--slug` must match `^[a-z0-9][a-z0-9._-]*$` in both CLIs.
+- Phases: `verify`, `review`, `fix`, terminal `merge` and `escalated`. An escalation writes
+  `.agents/artifacts/escalation-<slug>.json` with the reason (`iteration-limit` or `stuck-issue`).
+- The script never runs a phase, calls an LLM or touches git. It answers "what is allowed next".
+
 Typecheck note: `pnpm --filter <pkg> exec tsc -b --noEmit` is the correct form for both apps. Plain
-`tsc --noEmit` silently does nothing in this monorepo.
+`tsc --noEmit` silently does nothing in this monorepo, and the desktop package is named `desktop`
+(`--filter deskspawn-desktop` matches nothing and still exits 0).
 
 ## 4. Session isolation
 
@@ -73,6 +109,8 @@ Typecheck note: `pnpm --filter <pkg> exec tsc -b --noEmit` is the correct form f
 - `fix` must run in a session separate from the reviewer.
 - Review sub-dimensions (security, architecture, performance, UX) may run as parallel sessions.
 - Cross-session state flows through `.agents/artifacts/` only — never through memory or chat.
+- A fresh session starts with `node scripts/review-loop.mjs next --slug <slug>` (after
+  `import-comment` when it is a different machine) instead of asking what happened last round.
 - The orchestrator issues a session-isolation token (random UUID) per role per slug and records it in
   `.agents/artifacts/session-<slug>.json`; a token reused for a different role is rejected.
 

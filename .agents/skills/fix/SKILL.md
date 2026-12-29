@@ -3,7 +3,7 @@ name: fix
 description: Implements review findings in a session separate from the reviewer and loops back through verification and review. Use when a review report contains issues to resolve.
 license: MIT
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   category: quality
 ---
 
@@ -24,13 +24,16 @@ This skill MUST be loaded in a session separate from the review session. The fix
 
 ## Pre-flight
 
-1. Read the review report: `.agents/artifacts/review-report-<slug>.json`
-2. Read the plan artifact for context: `.agents/artifacts/plan-<slug>.json`
-3. Checkout the feature branch that was reviewed:
+1. Read the loop state: `node scripts/review-loop.mjs next --slug <slug>` — it must report `fix`
+   (on a different machine restore it first with
+   `node scripts/review-loop.mjs import-comment --slug <slug> --file <comment.md>`)
+2. Read the review report: `.agents/artifacts/review-report-<slug>.json`
+3. Read the plan artifact for context: `.agents/artifacts/plan-<slug>.json`
+4. Checkout the feature branch that was reviewed:
    ```bash
    git checkout <prefix>/<slug> && git pull origin <prefix>/<slug>
    ```
-4. Confirm the branch is based on current `develop`:
+5. Confirm the branch is based on current `develop`:
    ```bash
    git merge-base --is-ancestor origin/develop HEAD || echo "NEEDS REBASE"
    ```
@@ -125,6 +128,16 @@ Write to `.agents/artifacts/fix-log-<slug>-<iteration>.json`:
 }
 ```
 
+Record the fix log in the loop:
+
+```bash
+node scripts/review-loop.mjs record fix --slug <slug> \
+  --log .agents/artifacts/fix-log-<slug>-<iteration>.json
+```
+
+The `iteration` field must equal the state's iteration (read it from `next`); a mismatch is rejected
+(exit 2, state file unchanged). After recording, `next` reports `verify`.
+
 ## The Fix Loop
 
 ```
@@ -133,29 +146,26 @@ FIX → VERIFY → REVIEW
   └─── changes_requested ──┘
 ```
 
-1. Fixes applied → run `verify` skill → run `review` skill (new separate session)
-2. If review passes → proceed to merge
-3. If review still shows issues → back to fix (increment iteration number in fix log filename)
-4. Loop continues without iteration limit
+1. Fixes applied → run the `verify` skill → run the `review` skill (new separate session)
+2. If review passes → `next` reports `merge`
+3. If review still shows issues → `next` reports `fix` with the incremented iteration
+4. The loop ends when the review approves, or when the state machine escalates to a human
 
-### Escalation Rule
+### Iteration budget and escalation
 
-If the **same issue** (same file, same concern) persists after 5 fix iterations without progress:
+The budget is not remembered by the agent; it lives in `.agents/artifacts/loop-<slug>.json`
+(`--max-iterations`, default 5, and `--stuck-threshold`, default 5). Entering `fix` always consumes
+one iteration — a failed verify does too — so the state's `iteration` is the fix round you are about
+to write. Recording a review that spends the budget or repeats the same issue fingerprint mistakes
+for `--stuck-threshold` consecutive reviews moves the state to `escalated` and writes
+`.agents/artifacts/escalation-<slug>.json`
+(`reason: "iteration-limit"` or `"stuck-issue"`, plus the offending fingerprints and the review
+history). Do not edit the state file to get another round — an escalation is a human decision.
 
-1. Write escalation artifact: `.agents/artifacts/escalation-<slug>.json`
-2. Include:
-   - The persistent issue (exact file, line, concern)
-   - What was tried in each of the 5 iterations
-   - Why it remains unresolved
-   - What help is needed from a human
-3. Signal the Orchestrator: "Human intervention needed for <issue>"
-4. The Orchestrator presents the escalation to the human user
+When `next` reports `escalated`, present the escalation artifact to the human: the persistent issue
+(file, line, concern), what each iteration tried, why it is unresolved, and what help is needed.
 
-### Stuck Detection
-
-An issue is considered "stuck" when the same file/line is flagged in 5 consecutive fix iterations for the same concern without progress. When stuck detection fires, the Escalation Rule above triggers automatically.
-
-Additionally, escalate immediately (regardless of iteration count) when:
+Additionally, write an escalation immediately (without waiting for the budget) when:
 - The fix agent cannot determine a viable approach after 2 attempts on the same issue
 - Implementing the recommended fix would violate an architectural constraint
 - The fix requires a decision that only a human can make
