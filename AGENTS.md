@@ -85,7 +85,9 @@ pnpm lint                    # ESLint
 pnpm test                    # vitest
 pnpm build                   # Vite build (all workspaces)
 pnpm --filter web exec tsc -b --noEmit              # typecheck (the -b is required)
-pnpm --filter deskspawn-desktop exec tsc -b --noEmit
+pnpm --filter desktop exec tsc -b --noEmit         # desktop typecheck (package name is "desktop")
+node scripts/verify.mjs                            # full local verify pipeline (writes the report)
+node scripts/review-loop.mjs next --slug <slug>    # review/fix loop state: what is allowed next
 cargo test                   # in apps/desktop/src-tauri
 cargo clippy -- -D warnings  # in apps/desktop/src-tauri
 node scripts/check-versions.mjs                   # version consistency gate
