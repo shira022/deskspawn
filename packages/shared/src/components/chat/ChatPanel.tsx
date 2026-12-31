@@ -11,6 +11,7 @@ import type { ChatMessage as ChatMessageType } from "../../types";
 import { getMessageCountForCheckpoint, restoreCheckpoint } from "../../lib/checkpoint-utils";
 import { newMessageId } from "../../lib/ids";
 import { useChatStream } from "../../hooks/useChatStream";
+import { RecipeGallery } from "../app/RecipeGallery";
 import { previewManager } from "../../lib/preview";
 import type { PreviewStatus } from "../../lib/preview";
 
@@ -562,16 +563,8 @@ export function ChatPanel() {
                   : t('chat.aiNotConfigured')}
               </p>
               {currentAppId && (
-                <div className="mt-4 flex flex-wrap gap-1.5 justify-center">
-                  {[t('chat.suggestion.calendarApp'), t('chat.suggestion.todoApp'), t('chat.suggestion.darkMode'), t('chat.suggestion.timerFeature')].map((s) => (
-                    <button
-                      key={s}
-                      className="rounded-full border border-border/50 px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-muted transition-colors"
-                      onClick={() => handleSend(s)}
-                    >
-                      {s}
-                    </button>
-                  ))}
+                <div className="mt-4 w-full flex justify-center">
+                  <RecipeGallery onPick={handleSend} />
                 </div>
               )}
             </div>
