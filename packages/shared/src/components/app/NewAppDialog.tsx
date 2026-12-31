@@ -86,7 +86,7 @@ export function NewAppDialog({ open, onOpenChange }: NewAppDialogProps) {
       // 使う。isDesktop を渡さないと Web版（IndexedDB）が常に選ばれる。
       await writeAppFiles(
         realAppId,
-        getTemplateFiles(settings.language, isDesktopEnv()),
+        getTemplateFiles(settings.language, isDesktopEnv(), { showBranding: settings.showBranding }),
       );
 
       // Write the actual app ID so the generated app uses the correct DB name

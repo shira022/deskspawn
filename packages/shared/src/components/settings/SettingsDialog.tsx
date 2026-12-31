@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../ui/dialog";
 import { Separator } from "../ui/separator";
-import { Sun, Moon, Monitor, Globe, List, ChevronRight, Info } from "lucide-react";
+import { Sun, Moon, Monitor, Globe, List, ChevronRight, Info, BadgeCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { languages, type LanguageCode } from "../../lib/languages";
 import { openExternal, REPO_URL, SITE_URL } from "../../lib/external-links";
@@ -106,6 +106,38 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                 onClick={() => updateSettings({ simpleMode: false })}
                 className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs transition-all ${
                   settings.simpleMode === false
+                    ? "border-primary bg-primary/10 text-primary font-medium"
+                    : "border-border/50 hover:bg-muted text-muted-foreground"
+                }`}
+              >
+                OFF
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground mb-2">
+              <BadgeCheck className="h-3.5 w-3.5" />
+              {t('settings.showBranding')}
+            </label>
+            <p className="text-[10px] text-muted-foreground/50 mb-2">
+              {t('settings.showBrandingDescription')}
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => updateSettings({ showBranding: true })}
+                className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs transition-all ${
+                  settings.showBranding === true
+                    ? "border-primary bg-primary/10 text-primary font-medium"
+                    : "border-border/50 hover:bg-muted text-muted-foreground"
+                }`}
+              >
+                ON
+              </button>
+              <button
+                onClick={() => updateSettings({ showBranding: false })}
+                className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs transition-all ${
+                  settings.showBranding === false
                     ? "border-primary bg-primary/10 text-primary font-medium"
                     : "border-border/50 hover:bg-muted text-muted-foreground"
                 }`}

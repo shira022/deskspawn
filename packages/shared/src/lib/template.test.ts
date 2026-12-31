@@ -415,3 +415,41 @@ describe("generated template regression guards (audit 2026-08-27)", () => {
     expect(vite).toContain("http://localhost:4174");
   });
 });
+
+describe("attribution badge in index.html", () => {
+  function indexHtml(isDesktop: boolean, showBranding?: boolean): string {
+    const files = showBranding === undefined
+      ? getTemplateFiles("ja", isDesktop)
+      : getTemplateFiles("ja", isDesktop, { showBranding });
+    const html = files.find((f) => f.path === "index.html");
+    if (!html) throw new Error("index.html not found");
+    return html.content;
+  }
+
+  it("includes the badge in the default web template", () => {
+    const html = indexHtml(false);
+    expect(html).toContain("deskspawn-badge");
+    expect(html).toContain("Made with DeskSpawn");
+    expect(html).toContain('href="https://deskspawn.pages.dev"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+  });
+
+  it("includes the badge in the default desktop template", () => {
+    const html = indexHtml(true);
+    expect(html).toContain("deskspawn-badge");
+    expect(html).toContain("Made with DeskSpawn");
+  });
+
+  it("omits the badge in the web template when showBranding is false", () => {
+    const html = indexHtml(false, false);
+    expect(html).not.toContain("deskspawn-badge");
+    expect(html).not.toContain("Made with DeskSpawn");
+  });
+
+  it("omits the badge in the desktop template when showBranding is false", () => {
+    const html = indexHtml(true, false);
+    expect(html).not.toContain("deskspawn-badge");
+    expect(html).not.toContain("Made with DeskSpawn");
+  });
+});

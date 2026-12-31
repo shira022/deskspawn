@@ -9,7 +9,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // returns the mock itself, not the implementation return value.
 // Instead we use a plain function and track calls manually.
 
+const getAppVersionMock = vi.hoisted(() => vi.fn());
+
 let mockZipInstance: Record<string, unknown>;
+
+function storedZipFiles(): Record<string, { content: string; dir: boolean }> {
+  return mockZipInstance.files as Record<string, { content: string; dir: boolean }>;
+}
 const mockState = {
   loadAsync: vi.fn(),
   /** Track which paths were passed to zip.file(path, content) */
@@ -57,6 +63,10 @@ vi.mock("./storage", () => ({
   getApp: vi.fn(),
 }));
 
+vi.mock("./app-version", () => ({
+  getAppVersion: (...args: unknown[]) => getAppVersionMock(...args),
+}));
+
 // ─── Import mocks for use in tests ───────────────────────────────────────────
 
 import * as storageOpfs from "./storage-opfs";
@@ -74,6 +84,7 @@ describe("exportAppAsZip", () => {
     vi.mocked(storageOpfs.listAppFiles).mockReset();
     vi.mocked(storageOpfs.readAppFile).mockReset();
     vi.mocked(storage.getApp).mockReset();
+    getAppVersionMock.mockReset().mockResolvedValue("1.2.3");
 
     vi.stubGlobal("document", {
       createElement: vi.fn(() => mockAnchor),
@@ -204,6 +215,42 @@ describe("exportAppAsZip", () => {
 
     expect(mockState.filePaths).not.toContain("src");
     expect(mockState.filePaths).toContain("src/main.ts");
+  });
+
+  it("writes generator provenance into deskspawn.json", async () => {
+    const appId = "app-provenance";
+    const appName = "Provenance App";
+    vi.mocked(storage.getApp).mockResolvedValue(null);
+    vi.mocked(storageOpfs.listAppFiles).mockResolvedValue([
+      { path: "src/main.ts", size: 50, lastModified: "2024-01-01", isDirectory: false },
+    ]);
+    vi.mocked(storageOpfs.readAppFile).mockResolvedValue("content");
+
+    const { exportAppAsZip } = await import("./app-export");
+    await exportAppAsZip(appId, appName);
+
+    const metaEntry = storedZipFiles()["deskspawn.json"];
+    expect(metaEntry).toBeDefined();
+    const meta = JSON.parse(metaEntry.content);
+    expect(meta.generator).toBe("DeskSpawn");
+    expect(Object.prototype.hasOwnProperty.call(meta, "generatorVersion")).toBe(true);
+    expect(typeof meta.generatorVersion === "string" || meta.generatorVersion === null).toBe(true);
+  });
+
+  it("records a null generatorVersion when the app version is unavailable", async () => {
+    getAppVersionMock.mockResolvedValue(null);
+    const appId = "app-no-version";
+    vi.mocked(storage.getApp).mockResolvedValue(null);
+    vi.mocked(storageOpfs.listAppFiles).mockResolvedValue([
+      { path: "src/main.ts", size: 50, lastModified: "2024-01-01", isDirectory: false },
+    ]);
+    vi.mocked(storageOpfs.readAppFile).mockResolvedValue("content");
+
+    const { exportAppAsZip } = await import("./app-export");
+    await exportAppAsZip(appId, "No Version");
+
+    const meta = JSON.parse(storedZipFiles()["deskspawn.json"].content);
+    expect(meta.generatorVersion).toBeNull();
   });
 });
 
@@ -337,6 +384,41 @@ describe("importAppFromZip", () => {
     expect(result.filesImported).toBe(1);
     expect(storageOpfs.writeAppFiles).toHaveBeenCalledWith(newAppId, [
       { path: "src/app.ts", content: "console.log('app')" },
+    ]);
+  });
+
+  it("imports an archive whose deskspawn.json has only legacy metadata fields", async () => {
+    const newAppId = "new-app-legacy";
+    const file = createMockFile("Legacy.deskspawn.zip");
+
+    const mockZipLoaded = {
+      file: vi.fn((path: string) => {
+        if (path === "deskspawn.json") {
+          return {
+            async: vi.fn(() =>
+              Promise.resolve(JSON.stringify({ name: "LegacyApp", version: "1.0", exportedAt: "2024-01-01" })),
+            ),
+            dir: false,
+          };
+        }
+        return null;
+      }),
+      files: {
+        "deskspawn.json": { dir: false },
+        "src/main.ts": {
+          dir: false,
+          async: vi.fn(() => Promise.resolve("console.log('legacy')")),
+        },
+      },
+    };
+    mockState.loadAsync.mockResolvedValue(mockZipLoaded);
+
+    const { importAppFromZip } = await import("./app-export");
+    const result = await importAppFromZip(file, newAppId);
+
+    expect(result).toEqual({ appId: newAppId, appName: "LegacyApp", filesImported: 1 });
+    expect(storageOpfs.writeAppFiles).toHaveBeenCalledWith(newAppId, [
+      { path: "src/main.ts", content: "console.log('legacy')" },
     ]);
   });
 });

@@ -11,7 +11,13 @@ import { templateLocale, type TemplateLocale } from "./template-locale";
 
 // ── Language-independent file helpers ──────────────────────────
 
-function getIndexHtml(lang: string): string {
+function getIndexHtml(lang: string, showBranding: boolean = true): string {
+  // The badge lives in index.html so AI edits to src/ do not remove it;
+  // id="deskspawn-badge" is the stable hook.
+  const badge = showBranding
+    ? `
+    <a id="deskspawn-badge" href="https://deskspawn.pages.dev" target="_blank" rel="noopener noreferrer" style="position:fixed;right:12px;bottom:12px;z-index:2147483647;display:inline-flex;align-items:center;padding:4px 10px;border-radius:9999px;font:500 11px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:#e5e7eb;background:rgba(17,24,39,0.72);text-decoration:none;opacity:0.6;">Made with DeskSpawn</a>`
+    : "";
   return `<!doctype html>
 <html lang="${lang}">
   <head>
@@ -22,7 +28,7 @@ function getIndexHtml(lang: string): string {
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/main.tsx"></script>${badge}
   </body>
 </html>`;
 }
@@ -1074,15 +1080,18 @@ export const DESKTOP_API_PORT = 4174;
  * @param isDesktop - When true, emits the full-stack template (ADR-010):
  *   Hono backend (src/server.ts), real bun:sqlite tables (src/lib/db.ts),
  *   bun test, and a vite config that proxies /api to the backend port.
+ * @param options - Optional template options (e.g. showBranding).
  */
 export function getTemplateFiles(
   language: LanguageCode,
   isDesktop: boolean = false,
+  options?: { showBranding?: boolean },
 ): FileEntry[] {
   const locale = templateLocale[language] ?? templateLocale.ja;
+  const showBranding = options?.showBranding ?? true;
 
   const files: FileEntry[] = [
-    { path: "index.html", content: getIndexHtml(language) },
+    { path: "index.html", content: getIndexHtml(language, showBranding) },
     {
       path: "package.json",
       content: isDesktop ? PACKAGE_JSON_DESKTOP : PACKAGE_JSON,

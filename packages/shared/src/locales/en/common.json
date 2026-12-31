@@ -29,6 +29,8 @@
     "themeSystem": "System",
     "simpleMode": "Simple Mode",
     "simpleModeDescription": "Keep AI responses concise — describe only what features were added or what was fixed, in plain language",
+    "showBranding": "Show a \"Made with DeskSpawn\" badge in generated apps",
+    "showBrandingDescription": "Adds a small link to the bottom-right of newly created apps. Existing apps are not changed.",
     "language": "Language",
     "provider": "Provider",
     "about": "About",
@@ -224,12 +226,6 @@
     "goToCheckpoint": "Go to this checkpoint",
     "emptyStatePrompt": "Tell me what you want to build, like \"Make it a task management app\" or \"Add dark mode\".",
     "emptyStateNoApp": "Create an app from \"New App\" in the toolbar, then start building via chat.",
-    "suggestion": {
-      "calendarApp": "Create a calendar app",
-      "todoApp": "Create a Todo app",
-      "darkMode": "Add dark mode support",
-      "timerFeature": "Add a timer feature"
-    },
     "stop": "Stop",
     "stopGenerating": "Stop generating",
     "inputDisabledDuringGeneration": "Cannot send messages while generating...",
@@ -298,6 +294,49 @@
       "phaseFailedDetail": "⚠️ An issue occurred in the {{phase}} phase: {{message}}",
       "rateLimit": "Rate limit reached. Please wait a moment and try again.",
       "rateLimitDetailed": "Rate limit reached (attempt {{retryCount}}/{{maxRetries}}, waited {{waitMs}}ms). Please wait a moment and try again."
+    }
+  },
+  "recipes": {
+    "heading": "Start from a recipe",
+    "invoice-maker": {
+      "title": "Quote & Invoice Maker",
+      "description": "Issue quotes and invoices per customer and track payments",
+      "prompt": "Build an app that creates quotes and invoices. Register customers (name, company, email, phone, address) and create documents (type = Quote/Invoice, number, issue date, due date, customer, status = Draft/Sent/Paid). Each document supports multiple line items (item, quantity, unit price, tax rate) with automatic tax calculation per rate and a grand total. Filter the document list by status, search by number or customer name, and show monthly totals. Make the document detail view print-friendly on A4, with create, edit, duplicate and delete actions."
+    },
+    "inventory-tracker": {
+      "title": "Inventory Tracker",
+      "description": "Track stock in and out and flag low stock",
+      "prompt": "Build an inventory management app. Register products (name, code, category, unit, stock quantity, reorder point) and record stock-in and stock-out entries (date, quantity, note) that automatically adjust the stock quantity. Highlight products at or below their reorder point at the top of the list, allow filtering by category and searching by product name or code. Show stock movement history newest first and let users export the product list as CSV."
+    },
+    "customer-ledger": {
+      "title": "Customer Ledger",
+      "description": "Contacts, interaction history and next follow-ups in one view",
+      "prompt": "Build a customer ledger (mini CRM) app. Register customers (name, company, title, email, phone, address, notes) and add interaction history per customer (date, summary, next action). Search the customer list by name or company and sort by upcoming next-action date. Highlight customers whose next-action date is today or earlier as 'Needs follow-up'. Support creating, editing and deleting customers and exporting the list as CSV."
+    },
+    "booking-manager": {
+      "title": "Booking Manager",
+      "description": "Manage bookings by time, staff and status",
+      "prompt": "Build a booking management app. Register bookings (date, start time, duration, customer name, contact, staff member, service/menu, status = Tentative/Confirmed/Completed/Cancelled). Display bookings in a daily timeline ordered by time, with date switching. Filter by status or staff member, and warn when saving a booking that overlaps another at the same date, time and staff member. Support creating, editing and deleting bookings, plus a list of confirmed bookings."
+    },
+    "expense-tracker": {
+      "title": "Expense Tracker",
+      "description": "Record income and spending with monthly totals",
+      "prompt": "Build a personal budget app. Add, edit and delete income and expense records (date, type = Income/Expense, category, amount, note). Prominently display this month's total income, total expenses and balance, and allow switching months to view past months. List spending totals by category in descending order of amount and allow searching notes. Display all amounts in Japanese yen."
+    },
+    "reading-log": {
+      "title": "Reading Log",
+      "description": "Log books, reading status and ratings",
+      "prompt": "Build a reading log app. Register, edit and delete books (title, author, status = To Read/Reading/Finished, rating 1-5, notes, finish date). Filter by status and show the counts of finished books and to-read books at the top. Search by title or author and sort by highest rating or most recent finish date."
+    },
+    "habit-tracker": {
+      "title": "Habit Tracker",
+      "description": "Daily check-ins with streaks",
+      "prompt": "Build a habit tracker app. Register habits (name, weekly goal count, color) and check off each habit with one click from today's list. Show the current streak and a grid of check-ins for the last 30 days for each habit. Allow switching dates to check past days, and support creating, editing and deleting habits."
+    },
+    "task-board": {
+      "title": "Task Board",
+      "description": "Organize tasks by due date and priority",
+      "prompt": "Build a task management app. Add, edit and delete tasks (title, notes, due date, priority = High/Medium/Low, status = To Do/In Progress/Done). Display cards in columns grouped by status and let users move a card's status with a button. Highlight incomplete tasks due today or earlier, sort by due date or priority, and allow searching by title."
     }
   },
   "step": {
