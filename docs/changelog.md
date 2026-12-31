@@ -16,6 +16,9 @@ Each release is documented on **GitHub Releases**. See the full history at
   `flow payload rejected`, or the thrown error text.
 - Internal only: in-repo review-loop harness (`scripts/review-loop.mjs`, ADR-028).
   Not part of the desktop app or the Store package.
+- 🔒 `ws` override raised to `^8.23.2` (resolves 8.23.4) for GHSA-rx28-c24h-x234 and
+  GHSA-w7p6-25gg-jppr (DoS via WebSocket frames, high). Reaches the app through
+  `puppeteer-core` in the sidecar and `happy-dom` in dev tooling.
 
 ## v0.7.1 — 2026-12-27
 
