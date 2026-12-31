@@ -5,6 +5,18 @@ Each release is documented on **GitHub Releases**. See the full history at
 
 ---
 
+## v0.7.2 — 2026-12-30
+
+**Runtime flow gate reporting:**
+
+- When the runtime flow gate did not run, the chat summary now shows the reason
+  instead of a bare "runtime behaviour not verified". The note is the flow tool's
+  own message: `preview not ready`, `preview iframe not available`,
+  `preview flow harness did not respond`, `flow harness busy`,
+  `flow payload rejected`, or the thrown error text.
+- Internal only: in-repo review-loop harness (`scripts/review-loop.mjs`, ADR-028).
+  Not part of the desktop app or the Store package.
+
 ## v0.7.1 — 2026-12-27
 
 **Runtime flow gate fixes:**
