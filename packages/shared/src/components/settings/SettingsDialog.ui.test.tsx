@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { SettingsDialog } from "./SettingsDialog";
 import { SITE_URL, REPO_URL } from "../../lib/external-links";
 
@@ -30,6 +30,8 @@ vi.mock("react-i18next", () => ({
         "settings.themeSystem": "System",
         "settings.simpleMode": "Simple Mode",
         "settings.simpleModeDescription": "Simplified UI for non-engineers",
+        "settings.showBranding": "Show badge",
+        "settings.showBrandingDescription": "Desc",
         "settings.language": "Language",
         "settings.about": "About",
         "settings.version": "Version",
@@ -51,6 +53,7 @@ const mockSettings = {
   codeFontSize: 13,
   language: "ja",
   simpleMode: true,
+  showBranding: true,
 };
 
 const mockStore = {
@@ -71,6 +74,7 @@ vi.mock("lucide-react", () => {
     Monitor: createIcon("monitor"),
     Globe: createIcon("globe"),
     List: createIcon("list"),
+    BadgeCheck: createIcon("badge-check"),
     ChevronRight: createIcon("chevron-right"),
     Info: createIcon("info"),
   };
@@ -88,6 +92,7 @@ describe("SettingsDialog", () => {
       codeFontSize: 13,
       language: "ja",
       simpleMode: true,
+      showBranding: true,
     });
   });
 
@@ -127,8 +132,16 @@ describe("SettingsDialog", () => {
   it("contains simple mode options", () => {
     render(<SettingsDialog open={true} onOpenChange={onOpenChange} />);
     expect(screen.getByText("Simple Mode")).toBeInTheDocument();
-    expect(screen.getByText("ON")).toBeInTheDocument();
-    expect(screen.getByText("OFF")).toBeInTheDocument();
+    const simpleModeRow = screen.getByText("Simplified UI for non-engineers").parentElement!;
+    expect(within(simpleModeRow).getByText("ON")).toBeInTheDocument();
+    expect(within(simpleModeRow).getByText("OFF")).toBeInTheDocument();
+  });
+
+  it("calls updateSettings when the branding OFF button is clicked", () => {
+    render(<SettingsDialog open={true} onOpenChange={onOpenChange} />);
+    const brandingRow = screen.getByText("Desc").parentElement!;
+    fireEvent.click(within(brandingRow).getByText("OFF"));
+    expect(updateSettings).toHaveBeenCalledWith({ showBranding: false });
   });
 
   it("contains language option", () => {

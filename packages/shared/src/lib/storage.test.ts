@@ -803,6 +803,7 @@ describe("UI設定（saveSettingsDesktop / loadSettingsDesktop）", () => {
     codeFontSize: 15,
     language: "en",
     simpleMode: false,
+    showBranding: false,
   };
 
   beforeEach(() => {

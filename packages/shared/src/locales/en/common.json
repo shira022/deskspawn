@@ -29,6 +29,8 @@
     "themeSystem": "System",
     "simpleMode": "Simple Mode",
     "simpleModeDescription": "Keep AI responses concise — describe only what features were added or what was fixed, in plain language",
+    "showBranding": "Show a \"Made with DeskSpawn\" badge in generated apps",
+    "showBrandingDescription": "Adds a small link to the bottom-right of newly created apps. Existing apps are not changed.",
     "language": "Language",
     "provider": "Provider",
     "about": "About",

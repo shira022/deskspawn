@@ -177,6 +177,8 @@ export interface AppSettings {
   language: LanguageCode;
   /** シンプルモード — 非エンジニア向けに平易な説明で結果だけ伝える */
   simpleMode: boolean;
+  /** Show the Made with DeskSpawn badge in newly created apps */
+  showBranding?: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -185,6 +187,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   codeFontSize: 13,
   language: "ja",
   simpleMode: true,
+  showBranding: true,
 };
 
 // ============================================================

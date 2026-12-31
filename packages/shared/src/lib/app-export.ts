@@ -12,6 +12,7 @@ import {
   writeAppFiles,
 } from "./storage-opfs";
 import { getApp } from "./storage";
+import { getAppVersion } from "./app-version";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -19,6 +20,8 @@ interface ExportMetadata {
   name: string;
   version: string;
   exportedAt: string;
+  generator: "DeskSpawn";
+  generatorVersion: string | null;
 }
 
 // ── Constants ──────────────────────────────────────────────────────────────────
@@ -72,10 +75,13 @@ export async function exportAppAsZip(
 
   // 1. Read app metadata from IndexedDB
   const app = await getApp(appId);
+  const generatorVersion = await getAppVersion();
   const meta: ExportMetadata = {
     name: app?.name ?? appName,
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
+    generator: "DeskSpawn",
+    generatorVersion,
   };
   zip.file("deskspawn.json", JSON.stringify(meta, null, 2));
 

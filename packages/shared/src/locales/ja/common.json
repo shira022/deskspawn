@@ -29,6 +29,8 @@
     "themeSystem": "システム連動",
     "simpleMode": "シンプルモード",
     "simpleModeDescription": "AIの応答を簡潔にし、追加した機能や修正した内容だけを平易な言葉で伝えます",
+    "showBranding": "生成アプリに「Made with DeskSpawn」バッジを表示",
+    "showBrandingDescription": "新しく作るアプリの右下に小さなリンクを付けます。既存のアプリには反映されません。",
     "language": "言語",
     "provider": "プロバイダー",
     "about": "このアプリについて",
