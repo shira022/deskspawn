@@ -3,7 +3,7 @@ name: verify
 description: Runs the local verification pipeline (lint, typecheck, tests, build, version consistency) and writes a machine-readable verify report. Use when implementation is complete or after fixes, before review and merge.
 license: MIT
 metadata:
-  version: "2.0.0"
+  version: "3.0.0"
   category: quality
 ---
 
@@ -21,116 +21,66 @@ Run a comprehensive local verification pipeline to ensure code quality before re
 
 ## Pre-flight
 
-1. Read the plan artifact for verification scope: `.agents/artifacts/plan-<slug>.json`
-2. Ensure you are on the correct feature branch
-3. Verify working directory is clean (`git status` — no unintended uncommitted changes)
-4. Confirm all required tools are available: `node`, `npm`, `cargo`, `rustc`
+1. Read the loop state: `node scripts/review-loop.mjs next --slug <slug>` — it must report `verify`.
+   On a different machine restore the state first:
+   `node scripts/review-loop.mjs import-comment --slug <slug> --file <comment.md>`.
+2. Read the plan artifact for verification scope: `.agents/artifacts/plan-<slug>.json`
+3. Ensure you are on the correct feature branch
+4. Verify working directory is clean (`git status` — no unintended uncommitted changes)
+5. Confirm `node` and `pnpm` are available (a missing tool shows up as a failed stage)
 
 ## Verification Pipeline
 
-Run all stages. Do not stop after a failure — collect errors from every stage to build a complete picture before reporting. Failure in any stage sets `overall: fail`.
-
-### Stage 1: Lint
-
-```bash
-# Frontend — zero tolerance for warnings
-npx eslint src/ --max-warnings 0
-
-# Backend — deny all warnings
-cargo clippy -- -D warnings
-```
-
-**Pass condition**: Zero errors, zero warnings on both sides.
-
-### Stage 2: Type Check
+The stage list is code, not prose: `scripts/lib/verify-steps.mjs` defines the commands and
+`scripts/verify.test.mjs` pins them. Do not retype commands from memory — earlier versions of this
+skill listed `npx tsc --noEmit` and `npx eslint src/`, which silently do nothing in this monorepo.
 
 ```bash
-# Frontend — full type checking without emitting
-npx tsc --noEmit
-
-# Backend — cargo check covers type checking
-cargo check
+node scripts/verify.mjs --slug <slug>          # run everything, write verify-report-<slug>.json
+node scripts/verify.mjs --slug <slug> --json   # same, machine-readable report on stdout
+node scripts/verify.mjs --only lint,test-web   # subset by stage id (debugging only; not a gate pass)
+node scripts/verify.mjs --rust                 # also run cargo clippy + cargo test
+node scripts/verify.mjs --list                 # print stage ids
 ```
 
-**Pass condition**: Compilation succeeds with no type errors.
+Stages, in order: `lint`, `typecheck-web`, `typecheck-desktop`, `test-web`, `test-sidecar`,
+`test-scripts`, `build-web`, `build-desktop`, `version`, `harness`. `--rust` appends `rust-clippy`
+and `rust-test` (cwd `apps/desktop/src-tauri`).
 
-### Stage 3: Unit Tests
+Runner guarantees:
+
+- Every stage runs even when an earlier one failed — the report is a complete picture, not the
+  first error.
+- Each stage records `status`, `exitCode`, `durationMs` and the tail of its output.
+- `overall` is `fail` if any stage failed; each failed stage becomes one `BLOCKER` entry.
+- A stage is never skipped because it "probably passes".
+
+Stage pass conditions:
+
+| Stage | Pass condition |
+|---|---|
+| `lint` | zero errors and zero warnings |
+| `typecheck-web` / `typecheck-desktop` | `tsc -b --noEmit` succeeds for the workspace package |
+| `test-*` | all tests pass, zero skipped |
+| `build-*` | production build succeeds |
+| `version` | every version location holds the same SemVer (`scripts/check-versions.mjs`) |
+| `harness` | `scripts/check-skills.mjs` reports 0 failures |
+| `rust-*` | `cargo clippy -- -D warnings` and `cargo test --locked` pass |
+
+`pnpm --filter <pkg>` note: the desktop workspace package is named `desktop`, not
+`deskspawn-desktop`. A wrong filter prints "No projects matched the filters" and exits 0 — the runner
+uses the real names so that can never pass as a green stage.
+
+## Record the result in the loop
 
 ```bash
-# Frontend — Node-environment tests (pure logic, engine, lib)
-npx vitest run
-
-# Frontend — UI/component tests (jsdom environment)
-npx vitest run --config vitest.ui.config.ts
-
-# Frontend — Coverage (optional but recommended)
-npx vitest run --coverage
-
-# Backend
-cargo test
+node scripts/review-loop.mjs record verify --slug <slug> \
+  --report .agents/artifacts/verify-report-<slug>.json
 ```
 
-**Pass condition**: All tests pass across both environments. Zero failures, zero flakes. If tests are skipped with `.skip`, flag as warning. Coverage regression (new code with lower coverage than adjacent files) should be noted.
-
-### Stage 4: Build
-
-```bash
-# Frontend production build
-npm run build
-
-# Backend debug build (release build is covered by tauri build in Stage 6)
-cargo build
-```
-
-**Pass condition**: Build succeeds with no errors. Warnings from build tools are noted but do not block.
-
-### Stage 5: Migration Check (conditional)
-
-Only if files under `migrations/` changed:
-
-```bash
-sqlx migrate run --database-url sqlite://dev.db
-```
-
-**Pass condition**: Migrations apply cleanly without errors. No duplicate migration versions.
-
-### Stage 6: Tauri Build Smoke Test (conditional)
-
-Only if `src-tauri/` files changed:
-
-```bash
-npm run tauri build -- --debug
-```
-
-**Pass condition**: Tauri bundles without errors. Skip if no Tauri-backend changes.
-
-### Stage 7: Version Consistency Check (ALWAYS)
-
-**DeskSpawn ships every package at a single version** — the release tag and every in-app version must match. Run this before a release and after any version change:
-
-```bash
-node scripts/check-versions.mjs            # verify all locations match each other
-node scripts/check-versions.mjs 0.4.1      # verify they match a specific version
-```
-
-**Every place a version is defined (all must be identical)**:
-| File | Role |
-|---------|------|
-| `package.json` (root) | monorepo management |
-| `apps/web/package.json` | web build (demo / browser) |
-| `apps/desktop/package.json` | desktop frontend |
-| `apps/desktop/sidecar/package.json` | AI sidecar |
-| `apps/desktop/src-tauri/tauri.conf.json` | Tauri app (feeds the installer name) |
-| `apps/desktop/src-tauri/Cargo.toml` | Rust backend |
-| `apps/desktop/src-tauri/Cargo.lock` | Rust lockfile (updated by cargo build, still checked) |
-| `packages/*/package.json` (ai-core/config/ui) | internal shared packages (not published, single version) |
-
-**Pass condition**: every location holds the same version (three-part SemVer `major.minor.patch`). Any mismatch is a BLOCKER.
-**Bump procedure**: `python3 scripts/set-version.py <new-version>` (or edit each version field by hand) → confirm with `node scripts/check-versions.mjs <new-version>` → keep the `deskspawn-desktop` entry in Cargo.lock in step (`cargo build` rewrites it, so align it before committing).
-
-**Pitfall**:
-- A GitHub tag (e.g. v0.4.0) has previously diverged from the in-app version (0.2.0). **Always run this check before creating a tag.**
-- Hand-editing the `deskspawn-desktop` entry in Cargo.lock is overwritten by the next cargo build; always align it from the source (`Cargo.toml`).
+The state machine validates the report (for example `overall: pass` while a stage says `fail` is
+rejected and the state is left untouched), then moves to `review` on pass or `fix` on fail. If the
+phase was not `verify`, the record is refused — check `next` first.
 
 ## Error Handling
 
@@ -151,63 +101,31 @@ node scripts/check-versions.mjs 0.4.1      # verify they match a specific versio
 
 ## Output: Verification Report
 
-Write to `.agents/artifacts/verify-report-<slug>.json`:
+`scripts/verify.mjs --slug <slug>` writes this to `.agents/artifacts/verify-report-<slug>.json`:
 
 ```jsonc
 {
-  "plan_id": "plan-<slug>",
-  "branch": "<prefix>/<slug>",
+  "schema": "verify-report/v1",
+  "slug": "<slug>",
   "timestamp": "ISO8601",
   "overall": "pass|fail",
   "stages": {
-    "lint": {
-      "status": "pass|fail|skipped",
-      "errors": 0,
-      "warnings": 0,
-      "summary": "High-level summary of lint results"
-    },
-    "typecheck": {
-      "status": "pass|fail|skipped",
-      "errors": 0,
-      "summary": "High-level summary"
-    },
-    "test": {
-      "status": "pass|fail|skipped",
-      "failed": 0,
-      "passed": 0,
-      "summary": "High-level summary"
-    },
-    "build": {
-      "status": "pass|fail|skipped",
-      "summary": "High-level summary"
-    },
-    "migration": {
-      "status": "pass|fail|skipped",
-      "summary": "High-level summary"
-    },
-    "tauri_build": {
-      "status": "pass|fail|skipped",
-      "summary": "High-level summary"
-    }
+    "lint": { "status": "pass|fail", "exitCode": 0, "durationMs": 120, "summary": "last output line" }
   },
   "blockers": [
-    {
-      "severity": "BLOCKER|ERROR",
-      "file": "relative/path",
-      "line": 42,
-      "message": "Exact error text"
-    }
+    { "severity": "BLOCKER", "stage": "typecheck-web", "message": "Exact error text" }
   ],
-  "recommendations": [
-    "Actionable suggestions for fixing issues"
-  ]
+  "recommendations": []
 }
 ```
 
+If a stage has no output, keep the stage key and a short `summary`.
+
 ## Outcome
 
-- **Pass** (`overall: pass`): Report written. Signal Orchestrator: "Verification passed. Ready for review."
-- **Fail** (`overall: fail`): Report written with full blocker details. Signal Orchestrator: "Verification failed. See report." Orchestrator routes to `fix` or back to `implement`.
+- **Pass** (`overall: pass`): recorded with `record verify`; `next` now reports `action: review`.
+  Run the `review` skill in a fresh session.
+- **Fail** (`overall: fail`): recorded; `next` now reports `action: fix`. See the blockers.
 
 ## Rules
 
@@ -217,9 +135,12 @@ Write to `.agents/artifacts/verify-report-<slug>.json`:
 - The verification report is the single source of truth for gate decisions — no verbal "it's fine" bypasses
 - If the plan specifies additional verification steps beyond this pipeline, include them
 - Verification runs on the feature branch by default. Integration verification on `develop` HEAD is permitted only when gating a develop→main merge (run by Orchestrator via `merge` skill).
+- Do not restate the stage commands here; change `scripts/lib/verify-steps.mjs` and its test.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `pnpm install --frozen-lockfile` fails / lockfile mismatch | `pnpm-lock.yaml` out of sync with `package.json` (e.g. after workspace `overrides` changes) | Regenerate with `pnpm install --force`, then commit the updated `pnpm-lock.yaml`. Never hand-edit the lockfile. |
+| `version` stage fails after a bump | one version location was missed | `python3 scripts/set-version.py <new-version>`, then `node scripts/check-versions.mjs <new-version>` |
+| `record verify` exits 2 | phase is not `verify`, or the report contradicts itself | `node scripts/review-loop.mjs next --slug <slug>` and fix the report |

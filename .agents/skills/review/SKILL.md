@@ -3,7 +3,7 @@ name: review
 description: Performs a multi-perspective code review (security, architecture, performance, correctness, UX) in a session that did not write the code, and produces an actionable report. Use when verification passes and the change needs an independent review.
 license: MIT
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   category: quality
 ---
 
@@ -25,10 +25,13 @@ This skill MUST be loaded in a session that had NO involvement in the implementa
 
 ## Pre-flight
 
-1. Read the verification report: `.agents/artifacts/verify-report-<slug>.json`
-2. Read the plan artifact for context: `.agents/artifacts/plan-<slug>.json`
-3. Checkout the feature branch or read the PR diff
-4. Identify which files changed and their layer/component
+1. Read the loop state: `node scripts/review-loop.mjs next --slug <slug>` — it must report `review`
+   (on a different machine restore it first with
+   `node scripts/review-loop.mjs import-comment --slug <slug> --file <comment.md>`)
+2. Read the verification report: `.agents/artifacts/verify-report-<slug>.json`
+3. Read the plan artifact for context: `.agents/artifacts/plan-<slug>.json`
+4. Checkout the feature branch or read the PR diff
+5. Identify which files changed and their layer/component
 
 ## Review Dimensions
 
@@ -158,6 +161,41 @@ Write to `.agents/artifacts/review-report-<slug>.json`:
 - The review report must be actionable — every `changes_requested` item must describe a fixable concern.
 - If the diff is large (>500 lines), focus on high-risk areas (security, data flow, new patterns) rather than line-by-line.
 - Do not let perfection block progress — `low` severity issues should not delay merge.
+
+## Record the report in the loop
+
+Write the report to `.agents/artifacts/review-report-<slug>.json`, then record it:
+
+```bash
+node scripts/review-loop.mjs record review --slug <slug> \
+  --report .agents/artifacts/review-report-<slug>.json
+```
+
+The state machine rejects a self-contradictory report (exit 2, state file unchanged): `approved` while
+a blocking issue (`critical`/`high`/`medium`) is present, or `changes_requested` with none. Every
+blocking issue also gets a fingerprint (dimension + file + description) — the same fingerprint in
+`--stuck-threshold` consecutive reviews (default 5) escalates the loop to a human, so phrase
+`description` as the concern, not the symptom.
+
+Then publish the state on the PR so another session or machine can resume:
+
+```bash
+node scripts/review-loop.mjs comment-body --slug <slug> > .agents/artifacts/loop-comment-<slug>.md
+gh pr comment <number> --body-file .agents/artifacts/loop-comment-<slug>.md
+```
+
+If a state comment already exists (its first line is `<!-- deskspawn-review-loop:state -->`), edit that
+comment instead of adding a second one:
+
+```bash
+gh pr view <number> --json comments \
+  --jq '.comments[] | select(.body | startswith("<!-- deskspawn-review-loop:state -->")) | .id'
+gh api -X PATCH /repos/{owner}/{repo}/issues/comments/<id> -F body=@.agents/artifacts/loop-comment-<slug>.md
+```
+
+`node scripts/review-loop.mjs next --slug <slug>` then says what happens next: `fix` after
+`changes_requested`, `merge` after `approved`, `escalated` when the iteration budget is spent or an
+issue is stuck.
 
 ## Review-Only Mode
 

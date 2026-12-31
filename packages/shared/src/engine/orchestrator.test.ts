@@ -1743,4 +1743,70 @@ describe("runPipelineForLevel: flowVerdict", () => {
     expect(result.flowVerdict).toBe("not-run");
     expect(onFlowCheck).not.toHaveBeenCalled();
   });
+
+  it("carries the phase tool note when the flow gate did not run", async () => {
+    mockTextWithTools("Plan");
+    mockTextWithTools("Code", [{ toolName: "apply_artifact", args: { id: "a" } }]);
+    mockTextWithTools("Verified");
+    mockTextWithTools("Degraded preview", [{
+      toolName: "run_flow_test", args: {},
+      output: { ran: false, passed: false, results: [], failures: [], notes: ["preview not ready"] },
+    }]);
+
+    const result = await runWithTriage(
+      mockModel, makeMessages("Build a new app"), buildTools, controller.signal,
+      undefined, undefined, undefined, undefined, undefined, 4,
+    );
+
+    expect(result.flowVerdict).toBe("not-run");
+    expect(result.flowNote).toBe("preview not ready");
+  });
+
+  it("carries the gate hook note when the flow gate did not run", async () => {
+    mockTextWithTools("Code");
+    const onFlowCheck = vi.fn().mockResolvedValue({
+      ran: false, passed: false, failures: [], notes: ["preview iframe unavailable"],
+    });
+
+    const result = await runWithTriage(
+      mockModel, makeMessages("Tiny tweak"), buildTools, controller.signal,
+      undefined, undefined, { onFlowCheck }, undefined, undefined, 1,
+    );
+
+    expect(result.flowVerdict).toBe("not-run");
+    expect(result.flowNote).toBe("preview iframe unavailable");
+  });
+
+  it("leaves flowNote undefined when the gate hook returns null", async () => {
+    mockTextWithTools("Code");
+    const onFlowCheck = vi.fn().mockResolvedValue(null);
+
+    const result = await runWithTriage(
+      mockModel, makeMessages("Tiny tweak"), buildTools, controller.signal,
+      undefined, undefined, { onFlowCheck }, undefined, undefined, 1,
+    );
+
+    expect(result.flowVerdict).toBe("not-run");
+    expect(result.flowNote).toBeUndefined();
+  });
+
+  it("leaves flowNote undefined when the flow gate ran", async () => {
+    mockTextWithTools("Plan");
+    mockTextWithTools("Code", [{ toolName: "apply_artifact", args: { id: "a" } }]);
+    mockTextWithTools("Verified");
+    mockTextWithTools("✅ PASS", [{
+      toolName: "run_flow_test", args: {},
+      output: { ran: true, passed: true, results: [], failures: [], notes: [] },
+    }]);
+    const onFlowCheck = vi.fn();
+
+    const result = await runWithTriage(
+      mockModel, makeMessages("Build a new app"), buildTools, controller.signal,
+      undefined, undefined, { onFlowCheck }, undefined, undefined, 4,
+    );
+
+    expect(result.flowVerdict).toBe("current");
+    expect(result.flowNote).toBeUndefined();
+    expect(onFlowCheck).not.toHaveBeenCalled();
+  });
 });
