@@ -129,6 +129,10 @@ apps/desktop/src-tauri/target/msix-stage/<Name>_<X.Y.Z.0>_x64.msix
   (measured: 2 missing items → **5 lines**, failing **without deleting the old stage**).
   → **Run pack on the Windows copy that has the build artifacts (e.g. `C:\Users\<user>\dev\deskspawn-staging`)**.
 - No elevation needed (a `--no-sign` pack does not trigger UAC).
+- **`winapp.exe` may not be resolved from the WSL interop PATH** (measured 2026-12-31: the script exits 2
+  saying it cannot resolve `winapp.exe` from the WSL PATH). `winapp.exe` from winget lives in
+  `C:\Users\<user>\AppData\Local\Microsoft\WindowsApps`, so add that directory to PATH for the invocation:
+  `PATH="$PATH:/mnt/c/Users/<user>/AppData/Local/Microsoft/WindowsApps" node scripts/build-msix.mjs --pack --no-sign`.
 
 ## 6. Local on-device verification before submission (Windows)
 
@@ -136,13 +140,24 @@ apps/desktop/src-tauri/target/msix-stage/<Name>_<X.Y.Z.0>_x64.msix
    `Import-Certificate` into both `Cert:\LocalMachine\TrustedPeople` and (because it is self-signed) `Cert:\LocalMachine\Root`.
    Also enable developer mode (`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock`).
 2. `Add-AppxPackage -Path <msix>` → check `InstallLocation` with `Get-AppxPackage -Name <Identity Name>`.
+   ⚠️ The **`--no-sign` Store artifact cannot be installed this way**. For on-device verification of the
+   submission build, register the stage in dev mode instead: copy `msix-stage\*` to a folder outside the repo,
+   remove the `.msix` from it, rename `Package.appxmanifest` to `AppxManifest.xml`, then
+   `Add-AppxPackage -Register <folder>\AppxManifest.xml` and confirm
+   `Get-AppxPackage -Name shira022.DeskSpawn` reports the new version and `Status : Ok`.
+   Env vars set with `[Environment]::SetEnvironmentVariable(..., 'User')` do **not** reach a process launched
+   from the same PowerShell session; set `$env:...` in-process or launch from a fresh shell.
 3. Launch with CDP enabled and confirm there is **only one instance**:
    ```powershell
    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'
    Start-Process "<InstallLocation>\deskspawn-desktop.exe"
    ```
-4. Confirm the log contains `Packaged (Store/MSIX) build detected: updater disabled` (runtime proof of Store mode).
-   Logs go to **stderr** via `env_logger`, so launch the packaged exe with stderr redirected to capture them:
+4. **There is no updater log line to check any more.** ADR-019 removed `plugins.updater` from
+   `tauri.conf.json`, so the packaged app no longer runs an update check and the
+   `Packaged (Store/MSIX) build detected: updater disabled` line (`is_packaged()` in `lib.rs`, now
+   dead code) is never emitted; `No updates available.` never appears either. Treat the package
+   registration (`Get-AppxPackage` → new version, `Status : Ok`) as the Store-mode proof.
+   Logs still go to **stderr** via `env_logger`, so launch the packaged exe with stderr redirected:
 
    ```powershell
    $pkg = Get-AppxPackage -Name shira022.DeskSpawn
@@ -152,8 +167,6 @@ apps/desktop/src-tauri/target/msix-stage/<Name>_<X.Y.Z.0>_x64.msix
    ```
 
    The exe under `C:\Program Files\WindowsApps\...` **can be launched directly this way** (measured).
-   Also confirming that **`No updates available.` occurs 0 times** lets you say that "the updater is not even registered"
-   (in the non-packaged build this line appears and the updater runs).
    Note that with `Start-Process` the parent process's pipe does not close while the GUI child process holds the handle
    (either run it in the background or capture the output to files).
 5. Check the UI, preview, and chat over CDP, and hit the sidecar's `/health`
