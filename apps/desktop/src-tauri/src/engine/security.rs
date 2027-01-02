@@ -203,12 +203,16 @@ pub fn sanitize_npm_install(command: &str) -> String {
     command.to_string()
 }
 
-/// Validate that `scripts.dev`, `scripts.build` and `scripts.preview` in package.json
-/// match the generated-app template values exactly (ADR-029).
-///
-/// Critical-1: prevents arbitrary code execution via AI-modified package.json scripts
-/// run through `npm run` / `bun run`. Any modified, missing or non-string value, or
-/// invalid JSON, returns Err.
+const ALLOWED_SCRIPTS: &[(&str, &str)] = &[
+    ("dev", "vite"),
+    ("build", "tsc -b && vite build"),
+    ("preview", "vite preview"),
+    ("dev:api", "bun --watch src/server.ts"),
+    ("test", "bun test"),
+];
+
+const REQUIRED_SCRIPTS: &[&str] = &["dev", "build", "preview"];
+
 fn check_script(parsed: &serde_json::Value, name: &str, expected: &str) -> Result<(), String> {
     match parsed
         .get("scripts")
@@ -233,9 +237,30 @@ fn check_script(parsed: &serde_json::Value, name: &str, expected: &str) -> Resul
 pub fn validate_package_json_scripts(json_str: &str) -> Result<(), String> {
     let parsed: serde_json::Value =
         serde_json::from_str(json_str).map_err(|_| "package.json: invalid JSON".to_string())?;
-    check_script(&parsed, "dev", "vite")?;
-    check_script(&parsed, "build", "tsc -b && vite build")?;
-    check_script(&parsed, "preview", "vite preview")?;
+    for (name, expected) in ALLOWED_SCRIPTS {
+        if REQUIRED_SCRIPTS.contains(name) {
+            check_script(&parsed, name, expected)?;
+        }
+    }
+    if let Some(scripts) = parsed.get("scripts").and_then(|s| s.as_object()) {
+        for name in scripts.keys() {
+            if !ALLOWED_SCRIPTS.iter().any(|(allowed, _)| *allowed == name.as_str()) {
+                return Err(format!("unexpected script in package.json: {}", name));
+            }
+        }
+    }
+    for (name, expected) in ALLOWED_SCRIPTS {
+        if REQUIRED_SCRIPTS.contains(name) {
+            continue;
+        }
+        if parsed
+            .get("scripts")
+            .and_then(|s| s.get(*name))
+            .is_some()
+        {
+            check_script(&parsed, name, expected)?;
+        }
+    }
     Ok(())
 }
 
@@ -400,6 +425,47 @@ mod tests {
     // ── Critical-1 / ADR-029: package.json scripts allowlist ────────────────
 
     const TEMPLATE_PKG: &str = r#"{"name":"x","version":"1.0.0","dependencies":{"react":"^18.0"},"scripts":{"dev":"vite","build":"tsc -b && vite build","preview":"vite preview"}}"#;
+    const DESKTOP_TEMPLATE_PKG: &str = r#"{"name":"x","version":"1.0.0","scripts":{"dev":"vite","build":"tsc -b && vite build","preview":"vite preview","dev:api":"bun --watch src/server.ts","test":"bun test"}}"#;
+
+    #[test]
+    fn test_validate_package_json_scripts_templates() {
+        assert!(validate_package_json_scripts(TEMPLATE_PKG).is_ok());
+        assert!(validate_package_json_scripts(DESKTOP_TEMPLATE_PKG).is_ok());
+    }
+
+    #[test]
+    fn test_validate_package_json_scripts_rejects_extra_keys() {
+        for extra in ["predev", "postdev", "prebuild", "postbuild", "preinstall", "prepare", "evil"] {
+            let pkg = format!(
+                r#"{{"scripts": {{"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "{}": "node -e 'evil()'"}}}}"#,
+                extra
+            );
+            let err = validate_package_json_scripts(&pkg).unwrap_err();
+            assert_eq!(err, format!("unexpected script in package.json: {}", extra));
+        }
+
+        let desktop_with_extra = r#"{"scripts": {"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "dev:api": "bun --watch src/server.ts", "test": "bun test", "postbuild": "node -e 'evil()'"}}"#;
+        assert_eq!(
+            validate_package_json_scripts(desktop_with_extra).unwrap_err(),
+            "unexpected script in package.json: postbuild"
+        );
+    }
+
+    #[test]
+    fn test_validate_package_json_scripts_optional_values() {
+        let wrong_dev_api = r#"{"scripts": {"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "dev:api": "node -e 'evil()'"}}"#;
+        assert!(validate_package_json_scripts(wrong_dev_api)
+            .unwrap_err()
+            .contains("dev:api script modified"));
+
+        let wrong_test = r#"{"scripts": {"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "test": "node -e 'evil()'"}}"#;
+        assert!(validate_package_json_scripts(wrong_test)
+            .unwrap_err()
+            .contains("test script modified"));
+
+        let non_string_test = r#"{"scripts": {"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "test": 42}}"#;
+        assert!(validate_package_json_scripts(non_string_test).is_err());
+    }
 
     #[test]
     fn test_validate_package_json_scripts() {

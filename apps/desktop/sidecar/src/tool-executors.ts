@@ -531,19 +531,12 @@ export async function createCheckpoint(workspaceDir: string, checkpointId?: stri
   return id;
 }
 
-export async function restoreCheckpoint(
+export async function evaluateCheckpointDb(
   workspaceDir: string,
   checkpointId: string,
 ): Promise<CheckpointRestoreResult> {
   assertValidCheckpointId(checkpointId);
   const srcDir = confineToDir(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME, checkpointId);
-
-  if (!fsSync.existsSync(srcDir)) {
-    throw new Error(`Checkpoint not found: ${checkpointId}`);
-  }
-
-  clearProjectFilesSync(workspaceDir);
-  copyProjectFilesSync(srcDir, workspaceDir, srcDir);
 
   const dbPath = confineToDir(workspaceDir, 'data', 'app.db');
   const metaPath = confineToDir(srcDir, '.db-meta.json');
@@ -590,7 +583,7 @@ export async function restoreCheckpoint(
     }
   }
 
-  console.log('[checkpoint] Restored checkpoint', { checkpointId, dbState });
+  console.log('[checkpoint] Evaluated checkpoint DB', { checkpointId, dbState });
   return {
     dbState,
     dbRestored: false,
@@ -599,6 +592,23 @@ export async function restoreCheckpoint(
     snapshotAvailable,
     impact,
   };
+}
+
+export async function restoreCheckpoint(
+  workspaceDir: string,
+  checkpointId: string,
+): Promise<CheckpointRestoreResult> {
+  assertValidCheckpointId(checkpointId);
+  const srcDir = confineToDir(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME, checkpointId);
+
+  if (!fsSync.existsSync(srcDir)) {
+    throw new Error(`Checkpoint not found: ${checkpointId}`);
+  }
+
+  clearProjectFilesSync(workspaceDir);
+  copyProjectFilesSync(srcDir, workspaceDir, srcDir);
+
+  return await evaluateCheckpointDb(workspaceDir, checkpointId);
 }
 
 export async function applyCheckpointDbRestore(

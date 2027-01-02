@@ -21,7 +21,8 @@ import { createSerialQueue } from './install-queue.js';
 import { initMCPClients, closeMCPClients } from './mcp-client.js';
 import { findListeningPids, nextFallbackPort } from './port-utils.js';
 import { writeFileAtomic } from './atomic-write.js';
-import { pruneBackups } from './checkpoint-db.js';
+import { pruneBackups, snapshotDatabase } from './checkpoint-db.js';
+import { safeChildEnv } from './safe-child.js';
 import { FLOW_HARNESS_ALLOWED_ORIGINS, patchViteConfigForFlowHarness } from './flow-harness.js';
 import {
   inspectFailedSummary,
@@ -470,14 +471,19 @@ export async function fetchLocalModels(
   }
 }
 
-/**
- * Allow execution only when scripts.dev, scripts.build and scripts.preview in
- * package.json match the generated-app template values exactly (ADR-029).
- * Errors never include script contents or absolute paths.
- */
+const ALLOWED_SCRIPTS: Record<string, string> = {
+  dev: 'vite',
+  build: 'tsc -b && vite build',
+  preview: 'vite preview',
+  'dev:api': 'bun --watch src/server.ts',
+  test: 'bun test',
+};
+const REQUIRED_SCRIPTS = ['dev', 'build', 'preview'] as const;
+const OPTIONAL_SCRIPTS = ['dev:api', 'test'] as const;
+
 function checkTemplateScript(
   scripts: unknown,
-  name: 'dev' | 'build' | 'preview',
+  name: string,
   expected: string,
 ): { ok: boolean; error?: string } {
   const value =
@@ -485,13 +491,10 @@ function checkTemplateScript(
       ? (scripts as Record<string, unknown>)[name]
       : undefined;
   if (typeof value !== 'string') {
-    return { ok: false, error: `${name}スクリプトが定義されていません` };
+    return { ok: false, error: `missing script: ${name}` };
   }
   if (value !== expected) {
-    return {
-      ok: false,
-      error: `${name}スクリプトが変更されています。${expected} のみ実行できます`,
-    };
+    return { ok: false, error: `script was modified: ${name}` };
   }
   return { ok: true };
 }
@@ -520,13 +523,24 @@ function validateDevScript(dir: string): { ok: boolean; error?: string } {
     return { ok: false, error: 'package.json が壊れています' };
   }
   const scripts = (pkg && typeof pkg === 'object' ? (pkg as { scripts?: unknown }).scripts : undefined);
-  for (const [name, expected] of [
-    ['dev', 'vite'],
-    ['build', 'tsc -b && vite build'],
-    ['preview', 'vite preview'],
-  ] as const) {
-    const check = checkTemplateScript(scripts, name, expected);
+  if (!scripts || typeof scripts !== 'object' || Array.isArray(scripts)) {
+    return { ok: false, error: 'missing script: dev' };
+  }
+  const scriptMap = scripts as Record<string, unknown>;
+  for (const name of Object.keys(scriptMap)) {
+    if (!Object.prototype.hasOwnProperty.call(ALLOWED_SCRIPTS, name)) {
+      return { ok: false, error: `unexpected script: ${name}` };
+    }
+  }
+  for (const name of REQUIRED_SCRIPTS) {
+    const check = checkTemplateScript(scriptMap, name, ALLOWED_SCRIPTS[name]);
     if (!check.ok) return check;
+  }
+  for (const name of OPTIONAL_SCRIPTS) {
+    if (Object.prototype.hasOwnProperty.call(scriptMap, name)) {
+      const check = checkTemplateScript(scriptMap, name, ALLOWED_SCRIPTS[name]);
+      if (!check.ok) return check;
+    }
   }
   return { ok: true };
 }
@@ -1226,8 +1240,15 @@ export interface MigrationGateResult {
 
 type MigrationInspector = (dir: string) => Promise<PendingMigrationSummary>;
 let migrationInspectorOverride: MigrationInspector | null = null;
-const approvedMigrationIds = new Map<string, Set<string>>();
-const lastBlockedSummary = new Map<string, PendingMigrationSummary>();
+const approvedMigrationIds = new Map<string, Map<string, string>>();
+
+function migrationSqlHash(sql: string): string {
+  return createHash('sha256').update(sql).digest('hex');
+}
+
+function clearDirApproval(dir: string): void {
+  approvedMigrationIds.delete(path.resolve(dir));
+}
 
 export function setMigrationInspectorForTests(fn: MigrationInspector | null): void {
   migrationInspectorOverride = fn;
@@ -1235,7 +1256,6 @@ export function setMigrationInspectorForTests(fn: MigrationInspector | null): vo
 
 export function resetMigrationGateStateForTests(): void {
   approvedMigrationIds.clear();
-  lastBlockedSummary.clear();
 }
 
 async function currentPendingSummary(dir: string): Promise<PendingMigrationSummary> {
@@ -1256,19 +1276,17 @@ export async function evaluateMigrationGate(dir: string): Promise<PendingMigrati
   const resolvedDir = path.resolve(dir);
   if (!fs.existsSync(path.join(resolvedDir, 'data', 'app.db'))) return null;
   const summary = await currentPendingSummary(resolvedDir);
-  const approved = approvedMigrationIds.get(resolvedDir) ?? new Set<string>();
-  const pending = summary.pending.filter((item) => !approved.has(item.id));
-  if (pending.length === 0) {
-    lastBlockedSummary.delete(resolvedDir);
-    return null;
-  }
-  const gated: PendingMigrationSummary = {
+  const approved = approvedMigrationIds.get(resolvedDir);
+  const pending = summary.pending.filter((item) => {
+    const hash = approved?.get(item.id);
+    return hash === undefined || hash !== migrationSqlHash(item.sql);
+  });
+  if (pending.length === 0) return null;
+  return {
     ...summary,
     destructive: pending.some((item) => item.destructive),
     pending,
   };
-  lastBlockedSummary.set(resolvedDir, gated);
-  return gated;
 }
 
 /** Serialize API-server lifecycle operations (start, restart, stop) on one chain. */
@@ -1379,6 +1397,12 @@ function waitForChildExit(child: ChildProcess, timeoutMs = 500): Promise<void> {
   });
 }
 
+async function stopApiServerAndWait(): Promise<void> {
+  const child = apiProcess;
+  stopApiServer();
+  if (child) await waitForChildExit(child, 1500);
+}
+
 /** Patch vite.config.ts's /api proxy target to the actual API port, only when it changes. */
 function patchViteConfigApiProxy(dir: string, apiPort: number) {
   const viteConfigPath = path.join(dir, 'vite.config.ts');
@@ -1453,7 +1477,7 @@ async function startApiServer(
       cwd: dir,
       stdio: 'pipe',
       detached: true,
-      env: { ...process.env, PORT: String(port), NODE_ENV: 'development' },
+      env: safeChildEnv({ PORT: String(port), NODE_ENV: 'development' }),
     });
     let childAlive = true;
     let spawnError: Error | null = null;
@@ -1700,7 +1724,7 @@ async function startWorkspaceDevServer(dir: string) {
     cwd: dir,
     stdio: 'pipe',
     detached: true,
-    env: { ...process.env, PORT: String(WORKSPACE_DEV_PORT) },
+    env: safeChildEnv({ PORT: String(WORKSPACE_DEV_PORT) }),
   });
 
   workspaceDevProcess = child;
@@ -1954,13 +1978,17 @@ app.post('/api/checkpoints', async (req, res) => {
 // Restore an app from a checkpoint
 app.post('/api/checkpoints/restore', async (req, res) => {
   try {
-    const { appId, checkpointId, restoreDb } = req.body || {};
+    const { appId, checkpointId, restoreDb, restoreCode } = req.body || {};
     if (!appId || !checkpointId) {
       res.status(400).json({ error: 'appId and checkpointId are required', errorCode: 'PARAMS_REQUIRED' });
       return;
     }
     if (restoreDb !== undefined && typeof restoreDb !== 'boolean') {
       res.status(400).json({ error: 'Invalid restoreDb', errorCode: 'INVALID_RESTORE_DB' });
+      return;
+    }
+    if (restoreCode !== undefined && typeof restoreCode !== 'boolean') {
+      res.status(400).json({ error: 'Invalid restoreCode', errorCode: 'INVALID_RESTORE_CODE' });
       return;
     }
     if (!validateAppIdLike(appId)) {
@@ -1976,32 +2004,27 @@ app.post('/api/checkpoints/restore', async (req, res) => {
       res.status(404).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
       return;
     }
-    const result = await executors.restoreCheckpoint(dir, checkpointId);
-    patchViteConfigForFlowHarness(dir);
-    if (result.dbState === 'diverged' && restoreDb !== true) {
+    const result = restoreCode === false
+      ? await executors.evaluateCheckpointDb(dir, checkpointId)
+      : await executors.restoreCheckpoint(dir, checkpointId);
+    if (restoreCode !== false) patchViteConfigForFlowHarness(dir);
+    if (result.dbState !== 'diverged' || restoreDb !== true) {
       res.json({ ok: true, ...result });
       return;
     }
-    if (result.dbState === 'diverged' && restoreDb === true) {
-      if (!result.snapshotAvailable) {
-        res.status(409).json({
-          error: 'Checkpoint DB snapshot not found',
-          errorCode: 'CHECKPOINT_DB_SNAPSHOT_MISSING',
-        });
-        return;
-      }
-      await executors.applyCheckpointDbRestore(dir, checkpointId);
-      await enqueueApiOp(async () => {
-        if (apiRunningDir === path.resolve(dir)) stopApiServer();
+    if (!result.snapshotAvailable) {
+      res.status(409).json({
+        error: 'Checkpoint DB snapshot not found',
+        errorCode: 'CHECKPOINT_DB_SNAPSHOT_MISSING',
       });
-      res.json({ ok: true, ...result, dbRestored: true });
       return;
     }
-    if (result.dbState === 'no_database') {
-      res.json({ ok: true });
-      return;
-    }
-    res.json({ ok: true, ...result });
+    await enqueueApiOp(async () => {
+      await stopApiServerAndWait();
+      await executors.applyCheckpointDbRestore(dir, checkpointId);
+      clearDirApproval(dir);
+    });
+    res.json({ ok: true, ...result, dbRestored: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message, errorCode: 'CHECKPOINT_RESTORE_FAILED' });
   }
@@ -2159,40 +2182,40 @@ app.post('/api/db/backups/restore', async (req, res) => {
     }
 
     await enqueueApiOp(async () => {
-      if (apiRunningDir === path.resolve(dir)) stopApiServer();
-    });
-
-    const dataDir = path.join(dir, 'data');
-    const dbPath = path.join(dataDir, 'app.db');
-    fs.mkdirSync(dataDir, { recursive: true });
-    const tempPath = path.join(dataDir, `app.db.restore-${crypto.randomBytes(6).toString('hex')}.tmp`);
-    try {
-      fs.copyFileSync(sourcePath, tempPath);
-      if (fs.existsSync(dbPath)) {
-        fs.mkdirSync(backupsDir, { recursive: true });
-        let stampMs = Date.now();
-        let backupPath = path.join(
-          backupsDir,
-          `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`,
-        );
-        while (fs.existsSync(backupPath)) {
-          stampMs += 1;
-          backupPath = path.join(
+      await stopApiServerAndWait();
+      const dataDir = path.join(dir, 'data');
+      const dbPath = path.join(dataDir, 'app.db');
+      fs.mkdirSync(dataDir, { recursive: true });
+      const tempPath = path.join(dataDir, `app.db.restore-${crypto.randomBytes(6).toString('hex')}.tmp`);
+      try {
+        if (fs.existsSync(dbPath)) {
+          fs.mkdirSync(backupsDir, { recursive: true });
+          let stampMs = Date.now();
+          let backupPath = path.join(
             backupsDir,
             `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`,
           );
+          while (fs.existsSync(backupPath)) {
+            stampMs += 1;
+            backupPath = path.join(
+              backupsDir,
+              `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`,
+            );
+          }
+          await snapshotDatabase(dbPath, backupPath);
+          pruneBackups(backupsDir, 5, fileName);
         }
-        fs.copyFileSync(dbPath, backupPath);
-        pruneBackups(backupsDir, 5);
+        fs.copyFileSync(sourcePath, tempPath);
+        fs.copyFileSync(tempPath, dbPath);
+        for (const suffix of ['-wal', '-shm']) {
+          const sidecarPath = dbPath + suffix;
+          if (fs.existsSync(sidecarPath)) fs.rmSync(sidecarPath, { force: true });
+        }
+      } finally {
+        fs.rmSync(tempPath, { force: true });
       }
-      fs.copyFileSync(tempPath, dbPath);
-      for (const suffix of ['-wal', '-shm']) {
-        const sidecarPath = dbPath + suffix;
-        if (fs.existsSync(sidecarPath)) fs.rmSync(sidecarPath, { force: true });
-      }
-    } finally {
-      fs.rmSync(tempPath, { force: true });
-    }
+      clearDirApproval(dir);
+    });
 
     res.json({ restored: true, fileName });
   } catch {
@@ -2342,7 +2365,11 @@ app.post('/projects/restore', async (req, res) => {
         });
         return;
       }
-      await executors.applyCheckpointDbRestore(workspaceDir, checkpointId);
+      await enqueueApiOp(async () => {
+        await stopApiServerAndWait();
+        await executors.applyCheckpointDbRestore(workspaceDir, checkpointId);
+        clearDirApproval(workspaceDir);
+      });
       stopWorkspaceDevServer();
       startWorkspaceDevServer(workspaceDir);
       res.json({ success: true, ...result, dbRestored: true });
@@ -3020,7 +3047,7 @@ app.post('/api/preview/start', async (req, res) => {
     const gate = await evaluateMigrationGate(dir);
     if (gate) {
       await enqueueApiOp(async () => {
-        apiEpoch++;
+        await stopApiServerAndWait();
       });
     } else {
       // フルスタック生成アプリ（ADR-010）: Hono API を先に起動し、
@@ -3175,8 +3202,16 @@ app.post('/api/preview/migrations/approve', async (req, res) => {
     }
     const resolvedDir = path.resolve(dir);
     const summary = await currentPendingSummary(dir);
+    if (summary.pending.some((item) => item.id === '__inspect_failed__')) {
+      res.status(409).json({
+        error: 'Migration inspection failed',
+        errorCode: 'MIGRATION_INSPECT_FAILED',
+        pendingMigrations: summary,
+      });
+      return;
+    }
     if (summary.pending.length === 0) {
-      res.json({ approved: true, apiPort: apiActualPort });
+      res.json({ approved: true, apiPort: apiActualPort, started: false, stillPending: [] });
       return;
     }
     const submitted = [...ids].sort();
@@ -3188,12 +3223,20 @@ app.post('/api/preview/migrations/approve', async (req, res) => {
       res.status(409).json({ error: 'pending migrations changed', pendingMigrations: summary });
       return;
     }
-    const approved = approvedMigrationIds.get(resolvedDir) ?? new Set<string>();
-    for (const id of ids) approved.add(id);
+    const approved = approvedMigrationIds.get(resolvedDir) ?? new Map<string, string>();
+    for (const item of summary.pending) {
+      approved.set(item.id, migrationSqlHash(item.sql));
+    }
     approvedMigrationIds.set(resolvedDir, approved);
-    lastBlockedSummary.delete(resolvedDir);
     const port = await enqueueApiOp(() => startApiServer(dir));
-    res.json({ approved: true, apiPort: apiActualPort, started: port !== 0 });
+    const after = await currentPendingSummary(dir);
+    for (const item of after.pending) approved.delete(item.id);
+    res.json({
+      approved: true,
+      apiPort: apiActualPort,
+      started: port !== 0,
+      stillPending: after.pending.map((item) => item.id),
+    });
   } catch {
     res.status(500).json({ error: 'Migration approval failed', errorCode: 'MIGRATION_APPROVAL_FAILED' });
   }
@@ -3211,7 +3254,6 @@ app.post('/api/preview/migrations/reject', async (req, res) => {
       res.status(400).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
       return;
     }
-    lastBlockedSummary.delete(path.resolve(dir));
     res.json({ rejected: true });
   } catch {
     res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });

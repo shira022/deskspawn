@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import crypto from "crypto";
 import type { Server } from "http";
+import { setCheckpointDbDepsForTests } from "../src/checkpoint-db.js";
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "deskspawn-db-backups-"));
 const appsDir = path.join(tmpRoot, "apps");
@@ -82,6 +83,12 @@ describe("DB backups endpoints", () => {
     process.env.DESKSPAWN_PROJECTS_DIR = appsDir;
     process.env.BUN_PATH = fakeBunFile;
     delete process.env.DESKSPAWN_AUTH_TOKEN;
+    setCheckpointDbDepsForTests({
+      snapshotDb: async (src, dest) => {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(src, dest);
+      },
+    });
     mod = await import("../src/server.js");
     server = await new Promise<Server>((resolve) => {
       const s = mod.app.listen(0, "127.0.0.1", () => resolve(s));
@@ -98,6 +105,7 @@ describe("DB backups endpoints", () => {
   });
 
   afterAll(async () => {
+    setCheckpointDbDepsForTests(null);
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
