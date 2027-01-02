@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import crypto from "crypto";
+import { spawnSync } from "child_process";
 import type { Server } from "http";
 import { setCheckpointDbDepsForTests } from "../src/checkpoint-db.js";
 
@@ -77,6 +78,41 @@ function restore(appId: string, fileName: string): Promise<Response> {
 function backupNames(appId: string): string[] {
   return fs.readdirSync(backupDir(appId)).sort();
 }
+
+function resolveRealBun(): string | null {
+  const candidates = [
+    path.join(os.homedir(), '.bun', 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun'),
+    'bun',
+  ];
+  for (const candidate of candidates) {
+    const res = spawnSync(candidate, ['--version'], { encoding: 'utf-8', timeout: 5000 });
+    if (res.status === 0 && /^1\.\d+/.test((res.stdout || '').trim())) return candidate;
+  }
+  return null;
+}
+
+function runBunScript(bun: string, script: string, args: string[]): string {
+  const res = spawnSync(bun, ['-e', script, ...args], { encoding: 'utf-8', timeout: 15000 });
+  if (res.status !== 0) throw new Error(`bun script failed: ${res.stderr || res.stdout}`);
+  return res.stdout.trim();
+}
+
+const CREATE_WAL_BACKUP_SCRIPT = `import { Database } from "bun:sqlite";
+import { copyFileSync } from "fs";
+const db = new Database(process.argv[1]);
+db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, marker TEXT); INSERT INTO t VALUES (1, 'base');");
+db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+db.exec("INSERT INTO t VALUES (2, 'wal-only');");
+copyFileSync(process.argv[1], process.argv[2]);
+copyFileSync(process.argv[1] + "-wal", process.argv[2] + "-wal");
+`;
+
+const READ_MARKERS_SCRIPT = `import { Database } from "bun:sqlite";
+const db = new Database(process.argv[1], { readonly: true });
+console.log(JSON.stringify(db.query("SELECT marker FROM t ORDER BY id").all().map((r) => r.marker)));
+db.close();
+`;
 
 describe("DB backups endpoints", () => {
   beforeAll(async () => {
@@ -266,5 +302,60 @@ describe("DB backups endpoints", () => {
     expect(missing.status).toBe(404);
     const noAppId = await restore("", "2026-01-01.db");
     expect(noAppId.status).toBe(400);
+  });
+
+  it("restores a raw WAL backup pair so uncheckpointed rows are present", async () => {
+    const bun = resolveRealBun();
+    if (!bun) { console.warn("bun not available; skipping WAL restore test"); return; }
+    const appId = makeApp();
+    const fileName = "2026-05-01T00-00-00-000Z-pre-migration.db";
+    const backupPath = path.join(backupDir(appId), fileName);
+    fs.mkdirSync(backupDir(appId), { recursive: true });
+    runBunScript(bun, CREATE_WAL_BACKUP_SCRIPT, [
+      path.join(appDir(appId), 'wal-source.db'),
+      backupPath,
+    ]);
+    expect(fs.existsSync(`${backupPath}-wal`)).toBe(true);
+
+    const baseOnly = path.join(appDir(appId), 'base-only.db');
+    fs.copyFileSync(backupPath, baseOnly);
+    expect(JSON.parse(runBunScript(bun, READ_MARKERS_SCRIPT, [baseOnly]))).toEqual(['base']);
+    expect(JSON.parse(runBunScript(bun, READ_MARKERS_SCRIPT, [backupPath]))).toEqual(['base', 'wal-only']);
+    const expectedWal = fs.readFileSync(`${backupPath}-wal`);
+
+    writeCurrentDb(appId, "OLD-DB");
+    fs.writeFileSync(path.join(appDir(appId), 'data', 'app.db-wal'), 'stale-wal', 'utf-8');
+    fs.writeFileSync(path.join(appDir(appId), 'data', 'app.db-shm'), 'stale-shm', 'utf-8');
+
+    const res = await restore(appId, fileName);
+    expect(res.status).toBe(200);
+    expect(fs.readFileSync(path.join(appDir(appId), 'data', 'app.db-wal'))).toEqual(expectedWal);
+    expect(JSON.parse(
+      runBunScript(bun, READ_MARKERS_SCRIPT, [path.join(appDir(appId), 'data', 'app.db')]),
+    )).toEqual(['base', 'wal-only']);
+  });
+
+  it("removes stale data/app.db-wal when restoring a backup without sidecars", async () => {
+    const bun = resolveRealBun();
+    if (!bun) { console.warn("bun not available; skipping WAL restore test"); return; }
+    const appId = makeApp();
+    writeCurrentDb(appId, "OLD-DB");
+    fs.writeFileSync(path.join(appDir(appId), 'data', 'app.db-wal'), 'stale-wal', 'utf-8');
+    const baseSource = path.join(appDir(appId), 'base-source.db');
+    runBunScript(bun, CREATE_WAL_BACKUP_SCRIPT, [
+      path.join(appDir(appId), 'wal-source.db'),
+      baseSource,
+    ]);
+    const fileName = "2026-06-01T00-00-00-000Z-pre-migration.db";
+    fs.mkdirSync(backupDir(appId), { recursive: true });
+    fs.writeFileSync(path.join(backupDir(appId), fileName), fs.readFileSync(baseSource));
+
+    const res = await restore(appId, fileName);
+    expect(res.status).toBe(200);
+    expect(fs.existsSync(path.join(appDir(appId), 'data', 'app.db-wal'))).toBe(false);
+    expect(fs.existsSync(path.join(appDir(appId), 'data', 'app.db-shm'))).toBe(false);
+    expect(JSON.parse(
+      runBunScript(bun, READ_MARKERS_SCRIPT, [path.join(appDir(appId), 'data', 'app.db')]),
+    )).toEqual(['base']);
   });
 });

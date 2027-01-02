@@ -17,8 +17,7 @@ interface Approval {
 function approvalIdentity(approval: Approval): string {
   return [
     approval.appId,
-    approval.summary.pending.map((p) => p.id).join(","),
-    approval.summary.pending.map((p) => p.sql.length).join(","),
+    approval.summary.pending.map((p) => `${p.id}\u0000${p.sql}`).join("\u0001"),
   ].join("|");
 }
 

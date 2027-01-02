@@ -2197,30 +2197,20 @@ app.post('/api/db/backups/restore', async (req, res) => {
       const dataDir = path.join(dir, 'data');
       const dbPath = path.join(dataDir, 'app.db');
       fs.mkdirSync(dataDir, { recursive: true });
-      const tempPath = path.join(dataDir, `app.db.restore-${crypto.randomBytes(6).toString('hex')}.tmp`);
-      try {
-        if (fs.existsSync(dbPath)) {
-          fs.mkdirSync(backupsDir, { recursive: true });
-          let stampMs = Date.now();
-          let backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`;
-          let backupPath = path.join(backupsDir, backupName);
-          while (fs.existsSync(backupPath)) {
-            stampMs += 1;
-            backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`;
-            backupPath = path.join(backupsDir, backupName);
-          }
-          await executors.createPreRestoreBackup(dbPath, backupsDir, backupName);
-          executors.pruneBackupsWithSiblings(backupsDir, 5, fileName);
+      if (fs.existsSync(dbPath)) {
+        fs.mkdirSync(backupsDir, { recursive: true });
+        let stampMs = Date.now();
+        let backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`;
+        let backupPath = path.join(backupsDir, backupName);
+        while (fs.existsSync(backupPath)) {
+          stampMs += 1;
+          backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`;
+          backupPath = path.join(backupsDir, backupName);
         }
-        fs.copyFileSync(sourcePath, tempPath);
-        fs.copyFileSync(tempPath, dbPath);
-        for (const suffix of ['-wal', '-shm']) {
-          const sidecarPath = dbPath + suffix;
-          if (fs.existsSync(sidecarPath)) fs.rmSync(sidecarPath, { force: true });
-        }
-      } finally {
-        fs.rmSync(tempPath, { force: true });
+        await executors.createPreRestoreBackup(dbPath, backupsDir, backupName);
+        executors.pruneBackupsWithSiblings(backupsDir, 5, fileName);
       }
+      executors.copyDbWithSidecars(sourcePath, dbPath);
       clearDirApproval(dir);
     });
 

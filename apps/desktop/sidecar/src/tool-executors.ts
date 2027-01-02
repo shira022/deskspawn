@@ -631,6 +631,27 @@ export function pruneBackupsWithSiblings(dir: string, max = 5, keepFileName?: st
   }
 }
 
+function removeDbSidecars(destDbPath: string): void {
+  for (const suffix of ['-wal', '-shm']) {
+    const dest = `${destDbPath}${suffix}`;
+    if (fsSync.existsSync(dest)) fsSync.rmSync(dest, { force: true });
+  }
+}
+
+function copyDbSidecars(srcDbPath: string, destDbPath: string): void {
+  for (const suffix of ['-wal', '-shm']) {
+    const src = `${srcDbPath}${suffix}`;
+    if (fsSync.existsSync(src)) fsSync.copyFileSync(src, `${destDbPath}${suffix}`);
+  }
+}
+
+export function copyDbWithSidecars(srcDbPath: string, destDbPath: string): void {
+  fsSync.mkdirSync(path.dirname(destDbPath), { recursive: true });
+  removeDbSidecars(destDbPath);
+  fsSync.copyFileSync(srcDbPath, destDbPath);
+  copyDbSidecars(srcDbPath, destDbPath);
+}
+
 export async function createPreRestoreBackup(
   dbPath: string,
   backupDir: string,
@@ -642,6 +663,9 @@ export async function createPreRestoreBackup(
     return;
   } catch (e) {
     console.warn('[checkpoint] Database snapshot failed; using raw file backup', e);
+    for (const p of [backupPath, `${backupPath}-wal`, `${backupPath}-shm`]) {
+      try { fsSync.rmSync(p, { force: true }); } catch { /* already gone */ }
+    }
   }
   const written: string[] = [];
   try {
@@ -699,16 +723,15 @@ export async function applyCheckpointDbRestore(
   );
   try {
     fsSync.copyFileSync(snapshotPath, tmpPath);
-    for (const suffix of ['-wal', '-shm']) {
-      const sidecarPath = confineToDir(dataDir, `app.db${suffix}`);
-      if (fsSync.existsSync(sidecarPath)) fsSync.rmSync(sidecarPath, { force: true });
-    }
+    // Order: remove stale sidecars, write base via tmp+rename, then copy source sidecars.
+    removeDbSidecars(dbPath);
     try {
       fsSync.renameSync(tmpPath, dbPath);
     } catch {
       fsSync.copyFileSync(tmpPath, dbPath);
       fsSync.rmSync(tmpPath, { force: true });
     }
+    copyDbSidecars(snapshotPath, dbPath);
   } finally {
     fsSync.rmSync(tmpPath, { force: true });
   }

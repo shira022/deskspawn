@@ -379,6 +379,65 @@ describe("MigrationApprovalDialog", () => {
     expect(screen.getByText(/-- 0001_add_email/)).toHaveTextContent("DROP COLUMN email");
   });
 
+  it("resets error and SQL disclosure when a subsequent 409 keeps the same id and SQL length", async () => {
+    const baseSql = approval.summary.pending[0].sql;
+    const firstUpdatedSql = baseSql.replace("email", "phone");
+    const secondUpdatedSql = baseSql.replace("email", "owner");
+    expect(firstUpdatedSql).toHaveLength(baseSql.length);
+    expect(secondUpdatedSql).toHaveLength(baseSql.length);
+
+    const makeSummary = (sql: string): PendingMigrationSummary => ({
+      databaseExists: true,
+      destructive: false,
+      pending: [
+        {
+          id: "0001_add_email",
+          sql,
+          destructive: false,
+          changes: [
+            {
+              kind: "add_column",
+              destructive: false,
+              summaryKey: "db.migrationApproval.change.addColumn",
+              params: { table: "users", column: "updated" },
+              sql,
+            },
+          ],
+        },
+      ],
+    });
+    const updated = makeSummary(firstUpdatedSql);
+    mocks.approvePendingMigrations.mockRejectedValueOnce(
+      new mocks.MigrationApprovalChangedError(
+        "pending migrations changed",
+        updated,
+        "PENDING_MIGRATIONS_CHANGED",
+      ),
+    );
+
+    const { rerender } = render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The proposed changes were updated.",
+    );
+    mockStore.pendingMigrationApproval = { appId: "app-1", summary: updated };
+    rerender(<MigrationApprovalDialog />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The proposed changes were updated.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show SQL" }));
+    expect(screen.getByText(/-- 0001_add_email/)).toHaveTextContent("phone");
+
+    mockStore.pendingMigrationApproval = {
+      appId: "app-1",
+      summary: makeSummary(secondUpdatedSql),
+    };
+    rerender(<MigrationApprovalDialog />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/ALTER TABLE users/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show SQL" })).toBeInTheDocument();
+  });
+
   it("disables Apply when inspection failed while keeping Reject enabled", () => {
     mockStore.pendingMigrationApproval = {
       appId: "app-1",

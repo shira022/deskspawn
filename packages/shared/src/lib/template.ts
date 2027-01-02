@@ -329,6 +329,7 @@ function splitSqlStatements(sql: string): string[] {
   let i = 0;
   const n = sql.length;
   let triggerDepth = 0;
+  let caseDepth = 0;
   while (i < n) {
     const ch = sql[i];
     if (ch === "-" && sql[i + 1] === "-") {
@@ -378,13 +379,17 @@ function splitSqlStatements(sql: string): string[] {
       }
       const upper = word.toUpperCase();
       if (triggerDepth > 0) {
-        if (upper === "BEGIN") triggerDepth++;
-        else if (upper === "END") triggerDepth--;
+        if (upper === "CASE") caseDepth++;
+        else if (upper === "END") {
+          if (caseDepth > 0) caseDepth--;
+          else triggerDepth--;
+        } else if (upper === "BEGIN") triggerDepth++;
       } else if (
         upper === "BEGIN" &&
         /^CREATE\\s+(?:TEMP\\s+|TEMPORARY\\s+)?TRIGGER\\b/i.test(current.trim())
       ) {
         triggerDepth = 1;
+        caseDepth = 0;
       }
       current += word;
       continue;

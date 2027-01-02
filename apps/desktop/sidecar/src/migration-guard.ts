@@ -643,7 +643,7 @@ async function defaultReadAppliedIds(
   bunPath?: string | null,
 ): Promise<{ exists: boolean; ids: string[] }> {
   const bun = resolveBunPath(bunPath);
-  if (!bun) return { exists: true, ids: [] };
+  if (!bun) throw new Error('Failed to read applied migration ids');
   const out = await spawnCapture(bun, ['-e', READ_APPLIED_IDS_SCRIPT, dbPath], {
     cwd: path.dirname(path.dirname(dbPath)),
     env: {},

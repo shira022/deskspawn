@@ -1,4 +1,8 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { getTemplateFiles, DEFAULT_TEMPLATE_FILES } from "./template";
 import type { FileEntry } from "./storage-opfs";
 
@@ -329,6 +333,82 @@ describe("getTemplateFiles isDesktop (full-stack, ADR-010)", () => {
     expect(db).not.toContain('.split(";")');
     expect(db).toContain("migrate(db)");
     expect(fileContent("src/server.test.ts")).toContain("migrate(db)");
+  });
+
+  it("splitSqlStatements keeps CASE...END inside a trigger as one statement", () => {
+    const db = fileContent("src/lib/db.ts");
+    expect(db).toContain("let caseDepth = 0;");
+    expect(db).toContain('if (upper === "CASE") caseDepth++');
+    expect(db).toContain("if (caseDepth > 0) caseDepth--");
+
+    const start = db.indexOf("function splitSqlStatements(");
+    const end = db.indexOf("export function migrate(", start);
+    const splitterSource = db
+      .slice(start, end)
+      .replace("(sql: string): string[]", "(sql)")
+      .replace(/: string\[\]/g, "");
+    const splitSqlStatements = new Function(
+      `${splitterSource}; return splitSqlStatements;`,
+    )() as (sql: string) => string[];
+
+    const triggerSql = [
+      "CREATE TABLE IF NOT EXISTS t (a INTEGER);",
+      "INSERT INTO t VALUES (1);",
+      "CREATE TRIGGER trg_t AFTER UPDATE ON t BEGIN UPDATE t SET a = CASE WHEN a = 1 THEN 2 ELSE 3 END; END;",
+      "UPDATE t SET a = 1;",
+    ].join("\n");
+    expect(splitSqlStatements(triggerSql)).toEqual([
+      "CREATE TABLE IF NOT EXISTS t (a INTEGER)",
+      "INSERT INTO t VALUES (1)",
+      "CREATE TRIGGER trg_t AFTER UPDATE ON t BEGIN UPDATE t SET a = CASE WHEN a = 1 THEN 2 ELSE 3 END; END",
+      "UPDATE t SET a = 1",
+    ]);
+  });
+
+  it("generated db.ts executes a trigger whose body contains CASE...END", () => {
+    const bunCandidates = [
+      path.join(os.homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun"),
+      "bun",
+    ];
+    let bun: string | null = null;
+    for (const candidate of bunCandidates) {
+      const version = spawnSync(candidate, ["--version"], { encoding: "utf-8", timeout: 5000 });
+      if (version.status === 0 && /^1\.\d+/.test((version.stdout || "").trim())) {
+        bun = candidate;
+        break;
+      }
+    }
+    if (!bun) return;
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deskspawn-template-case-"));
+    try {
+      fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "src", "lib", "db.ts"), fileContent("src/lib/db.ts"));
+      const runner = path.join(dir, "runner.ts");
+      fs.writeFileSync(
+        runner,
+        [
+          'import { migrate } from "./src/lib/db.ts";',
+          'import { Database } from "bun:sqlite";',
+          'const db = new Database(":memory:");',
+          "migrate(db, [",
+          '  { id: "001_case_trigger", sql: [',
+          '    "CREATE TABLE t (a INTEGER);",',
+          '    "INSERT INTO t VALUES (1);",',
+          '    "CREATE TRIGGER trg_t AFTER UPDATE ON t BEGIN UPDATE t SET a = CASE WHEN a = 1 THEN 2 ELSE 3 END; END;",',
+          '    "UPDATE t SET a = 1;",',
+          '  ].join("\\n") },',
+          "]);",
+          'console.log(JSON.stringify(db.query("SELECT a FROM t").all()));',
+          "db.close();",
+        ].join("\n"),
+      );
+      const res = spawnSync(bun, [runner], { encoding: "utf-8", timeout: 15000 });
+      expect(res.status, res.stderr || res.stdout).toBe(0);
+      expect(JSON.parse(res.stdout.trim())).toEqual([{ a: 2 }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("desktop template contains no generic-collection SQL, routes or adapter", () => {

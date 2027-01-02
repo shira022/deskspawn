@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +13,7 @@ import {
 import {
   applyCheckpointDbRestore,
   createCheckpoint,
+  createPreRestoreBackup,
   pruneBackupsWithSiblings,
   restoreCheckpoint,
 } from '../src/tool-executors.js';
@@ -380,6 +381,33 @@ describe('applyCheckpointDbRestore', () => {
     await expect(applyCheckpointDbRestore(dir, 'cp-missing')).rejects.toThrow(
       'Checkpoint DB snapshot not found',
     );
+  });
+});
+
+describe('createPreRestoreBackup raw fallback', () => {
+  it('deletes partial base and sibling destinations when a copy fails', async () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'data', 'app.db');
+    writeDb(dbPath, ['current-only']);
+    fs.writeFileSync(`${dbPath}-wal`, 'wal');
+    fs.writeFileSync(`${dbPath}-shm`, 'shm');
+    const backupDir = path.join(dir, '.deskspawn', 'db-backups');
+    failSnapshot = true;
+
+    const originalCopy = fs.copyFileSync;
+    const copySpy = vi.spyOn(fs, 'copyFileSync');
+    copySpy.mockImplementation(((src: fs.PathLike, dest: fs.PathLike, ...args: unknown[]) => {
+      if (String(dest).endsWith('-shm')) throw new Error('injected copy failure');
+      return (originalCopy as (...a: unknown[]) => void)(src, dest, ...args);
+    }) as typeof fs.copyFileSync);
+    try {
+      await expect(createPreRestoreBackup(dbPath, backupDir, 'partial-pre-restore.db')).rejects.toThrow(
+        'Failed to create pre-restore backup',
+      );
+      expect(fs.readdirSync(backupDir)).toEqual([]);
+    } finally {
+      copySpy.mockRestore();
+    }
   });
 });
 

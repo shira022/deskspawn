@@ -560,6 +560,21 @@ describe('summarizePendingMigrations', () => {
     expect(summary).toEqual(inspectFailedSummary());
   });
 
+  it('fails closed when bunPath is null without injected deps', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'src', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'data', 'app.db'), '');
+    fs.writeFileSync(
+      path.join(tmpDir, 'src', 'lib', 'db.ts'),
+      'export const MIGRATIONS: { id: string; sql: string }[] = [{ id: "001_init", sql: "CREATE TABLE notes (id TEXT);" }];',
+    );
+    const summary = await summarizePendingMigrations(tmpDir, { bunPath: null });
+    expect(summary).toEqual(inspectFailedSummary());
+    expect(summary.pending[0].changes[0].summaryKey).toBe(
+      'db.migrationApproval.change.inspectFailed',
+    );
+  });
+
   it('fails closed when the applied-ids bun script outputs a non-array', async () => {
     fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, 'data', 'app.db'), '');
