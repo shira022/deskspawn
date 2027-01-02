@@ -21,6 +21,7 @@ import { createSerialQueue } from './install-queue.js';
 import { initMCPClients, closeMCPClients } from './mcp-client.js';
 import { findListeningPids, nextFallbackPort } from './port-utils.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { pruneBackups } from './checkpoint-db.js';
 import { FLOW_HARNESS_ALLOWED_ORIGINS, patchViteConfigForFlowHarness } from './flow-harness.js';
 import {
   inspectFailedSummary,
@@ -2073,6 +2074,128 @@ app.delete('/api/checkpoints', (req, res) => {
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ error: e.message, errorCode: 'CHECKPOINT_DELETE_ALL_FAILED' });
+  }
+});
+
+const BACKUP_FILE_NAME_RE = /^[A-Za-z0-9._-]+\.db$/;
+
+app.get('/api/db/backups', (req, res) => {
+  try {
+    const appId = String(req.query.appId || '');
+    if (!appId) {
+      res.status(400).json({ error: 'appId is required', errorCode: 'APP_ID_REQUIRED' });
+      return;
+    }
+    if (!validateAppIdLike(appId)) {
+      res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
+      return;
+    }
+    const dir = resolveAppDir(appId);
+    if (!fs.existsSync(dir)) {
+      res.status(404).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
+      return;
+    }
+    const backupsDir = path.join(dir, '.deskspawn', 'db-backups');
+    if (!fs.existsSync(backupsDir)) {
+      res.json({ backups: [] });
+      return;
+    }
+    const backups = fs.readdirSync(backupsDir)
+      .map((fileName) => ({ fileName, stats: fs.lstatSync(path.join(backupsDir, fileName)) }))
+      .filter(({ fileName, stats }) => stats.isFile() && fileName.endsWith('.db'))
+      .map(({ fileName, stats }) => ({
+        fileName,
+        sizeBytes: stats.size,
+        modifiedAt: stats.mtime.toISOString(),
+      }))
+      .sort((a, b) => (a.fileName < b.fileName ? 1 : a.fileName > b.fileName ? -1 : 0));
+    res.json({ backups });
+  } catch {
+    res.status(500).json({ error: 'Failed to list DB backups', errorCode: 'DB_BACKUPS_LIST_FAILED' });
+  }
+});
+
+app.post('/api/db/backups/restore', async (req, res) => {
+  try {
+    const { appId, fileName } = req.body || {};
+    if (!appId || !fileName) {
+      res.status(400).json({ error: 'appId and fileName are required', errorCode: 'PARAMS_REQUIRED' });
+      return;
+    }
+    if (!validateAppIdLike(appId)) {
+      res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
+      return;
+    }
+    if (
+      typeof fileName !== 'string' ||
+      fileName.includes('..') ||
+      !BACKUP_FILE_NAME_RE.test(fileName)
+    ) {
+      res.status(400).json({ error: 'Invalid backup fileName', errorCode: 'INVALID_BACKUP_FILE_NAME' });
+      return;
+    }
+    const dir = resolveAppDir(appId);
+    if (!fs.existsSync(dir)) {
+      res.status(404).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
+      return;
+    }
+    const backupsDir = path.join(dir, '.deskspawn', 'db-backups');
+    const resolvedBackupsDir = path.resolve(backupsDir);
+    const sourcePath = path.resolve(path.join(backupsDir, fileName));
+    if (path.dirname(sourcePath) !== resolvedBackupsDir) {
+      res.status(400).json({ error: 'Invalid backup fileName', errorCode: 'INVALID_BACKUP_FILE_NAME' });
+      return;
+    }
+    let sourceStats: fs.Stats;
+    try {
+      sourceStats = fs.lstatSync(sourcePath);
+    } catch {
+      res.status(404).json({ error: 'Backup file not found', errorCode: 'BACKUP_NOT_FOUND' });
+      return;
+    }
+    if (!sourceStats.isFile()) {
+      res.status(400).json({ error: 'Invalid backup fileName', errorCode: 'INVALID_BACKUP_FILE_NAME' });
+      return;
+    }
+
+    const dataDir = path.join(dir, 'data');
+    const dbPath = path.join(dataDir, 'app.db');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tempPath = path.join(dataDir, `app.db.restore-${crypto.randomBytes(6).toString('hex')}.tmp`);
+    try {
+      fs.copyFileSync(sourcePath, tempPath);
+      if (fs.existsSync(dbPath)) {
+        fs.mkdirSync(backupsDir, { recursive: true });
+        let stampMs = Date.now();
+        let backupPath = path.join(
+          backupsDir,
+          `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`,
+        );
+        while (fs.existsSync(backupPath)) {
+          stampMs += 1;
+          backupPath = path.join(
+            backupsDir,
+            `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`,
+          );
+        }
+        fs.copyFileSync(dbPath, backupPath);
+        pruneBackups(backupsDir, 5);
+      }
+      fs.copyFileSync(tempPath, dbPath);
+      for (const suffix of ['-wal', '-shm']) {
+        const sidecarPath = dbPath + suffix;
+        if (fs.existsSync(sidecarPath)) fs.rmSync(sidecarPath, { force: true });
+      }
+    } finally {
+      fs.rmSync(tempPath, { force: true });
+    }
+
+    await enqueueApiOp(async () => {
+      if (apiRunningDir === path.resolve(dir)) stopApiServer();
+    });
+    res.json({ restored: true, fileName });
+  } catch {
+    res.status(500).json({ error: 'Failed to restore DB backup', errorCode: 'DB_BACKUP_RESTORE_FAILED' });
   }
 });
 
