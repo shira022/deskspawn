@@ -298,7 +298,7 @@ export default {
 };
 `;
 const DB_TS = `import { Database } from "bun:sqlite";
-import { mkdirSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync } from "fs";
 import path from "path";
 
 // DATABASE_URL is read lazily inside openDb() so tests can set ":memory:"
@@ -323,7 +323,11 @@ export const MIGRATIONS: { id: string; sql: string }[] = [
   },
 ];
 
-export function migrate(db: Database, migrations = MIGRATIONS): void {
+export function migrate(
+  db: Database,
+  migrations = MIGRATIONS,
+  dbPath?: string,
+): void {
   db.query(
     "CREATE TABLE IF NOT EXISTS _migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
   ).run();
@@ -332,6 +336,21 @@ export function migrate(db: Database, migrations = MIGRATIONS): void {
   );
   const pending = migrations.filter((migration) => !applied.has(migration.id));
   if (pending.length === 0) return;
+
+  if (dbPath && existsSync(dbPath)) {
+    const backupDir = path.resolve(path.dirname(dbPath), "..", ".deskspawn", "db-backups");
+    mkdirSync(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupPath = path.join(backupDir, \`\${stamp}-\${pending[0].id}.db\`);
+    db.query("VACUUM INTO ?").run(backupPath);
+    const maxBackups = 5;
+    const files = readdirSync(backupDir)
+      .filter((name) => name.endsWith(".db"))
+      .sort();
+    for (const name of files.slice(0, Math.max(0, files.length - maxBackups))) {
+      unlinkSync(path.join(backupDir, name));
+    }
+  }
 
   const apply = db.transaction((batch: { id: string; sql: string }[]) => {
     for (const migration of batch) {
@@ -365,7 +384,7 @@ export function openDb(): Database {
   mkdirSync(dir, { recursive: true });
   const db = new Database(path.resolve(dbPath));
   db.query("PRAGMA foreign_keys = ON").run();
-  migrate(db);
+  migrate(db, MIGRATIONS, path.resolve(dbPath));
   return db;
 }
 

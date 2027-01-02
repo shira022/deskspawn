@@ -310,6 +310,19 @@ describe("getTemplateFiles isDesktop (full-stack, ADR-010)", () => {
     expect(db).toContain("export function run(");
   });
 
+  it("desktop db.ts snapshots the database before pending migrations (ADR-029)", () => {
+    const db = fileContent("src/lib/db.ts");
+    expect(db).toContain("export function migrate(");
+    expect(db).toContain("dbPath?: string");
+    expect(db).toContain("migrate(db, MIGRATIONS, path.resolve(dbPath))");
+    expect(db).toContain("VACUUM INTO");
+    expect(db).toContain(".deskspawn");
+    expect(db).toContain("db-backups");
+    expect(db).toContain("const maxBackups = 5;");
+    expect(db).toContain("migrate(db)");
+    expect(fileContent("src/server.test.ts")).toContain("migrate(db)");
+  });
+
   it("desktop template contains no generic-collection SQL, routes or adapter", () => {
     for (const file of desktopFiles()) {
       expect(file.content, `${file.path} must not contain an entries table`).not.toContain("entries");
