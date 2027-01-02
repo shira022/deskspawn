@@ -37,6 +37,7 @@ import type {
   AgentTier,
   TriageState,
 } from "../types";
+import type { PendingMigrationSummary } from "../lib/db-safety";
 import { DEFAULT_SETTINGS } from "../types";
 import { saveProviderConfig, loadProviderConfig, saveApiKey, loadApiKeyInfo, setSessionApiKey, deleteApiKey, hasApiKey, saveLastProvider, loadLastProvider, saveCurrentAppId, loadCurrentAppId, saveSettingsDesktop, loadSettingsDesktop, listApps, loadConfigHealth, deleteLegacyPlaintextFile as removeLegacyPlaintextFile, type ApiKeyStorageMethod } from "../lib/storage";
 import { setAppId, listCheckpoints as engineListCheckpoints, persistChatHistory, loadChatHistory } from "../engine/tool-executors";
@@ -174,6 +175,12 @@ interface Store {
   setAppSwitching: (switching: boolean) => void;
   appLoading: boolean;
   setAppLoading: (loading: boolean) => void;
+
+  // Database migration approval
+  pendingMigrationApproval: { appId: string; summary: PendingMigrationSummary } | null;
+  setPendingMigrationApproval: (
+    value: { appId: string; summary: PendingMigrationSummary } | null,
+  ) => void;
 
   // Checkpoints
   checkpoints: CheckpointInfo[];
@@ -551,10 +558,14 @@ export const useAppStore = create<Store>((set, get) => ({
   workspaceReady: false,
   setWorkspaceReady: (workspaceReady) => set({ workspaceReady }),
 
+  // ── Database migration approval ────────────────────────────────
+  pendingMigrationApproval: null,
+  setPendingMigrationApproval: (value) => set({ pendingMigrationApproval: value }),
+
   // ── Apps ───────────────────────────────────────────────────────
   currentAppId: null,
   setCurrentAppId: (id) => {
-    set({ currentAppId: id });
+    set({ currentAppId: id, pendingMigrationApproval: null });
     if (id) {
       setAppId(id);
       void saveCurrentAppId(id);

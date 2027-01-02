@@ -483,7 +483,56 @@
     "sqlTitle": "SQL",
     "sqlPlaceholder": "SQL ステートメントを入力",
     "runSql": "SQL を実行",
-    "sqlError": "SQL エラー"
+    "sqlError": "SQL エラー",
+    "migrationApproval": {
+      "title": "データベースの変更を確認してください",
+      "description": "AIがこのアプリのデータの保存方法を変更しようとしています。まだ何も変更されていません。",
+      "showSql": "SQLを表示",
+      "hideSql": "SQLを隠す",
+      "apply": "変更を適用する",
+      "reject": "適用しない",
+      "destructiveBadge": "データが削除または上書きされます",
+      "change": {
+        "addTable": "「{{table}}」の表を新しく追加します。今のデータはそのまま残ります。",
+        "addColumn": "「{{table}}」に新しい列「{{column}}」を追加します。今のデータはそのまま残ります。",
+        "addIndex": "「{{table}}」に検索用の索引を追加します。",
+        "dropTable": "表「{{table}}」をデータごと削除します。元に戻せません。",
+        "dropColumn": "「{{table}}」の列「{{column}}」とその値を削除します。元に戻せません。",
+        "dropIndex": "「{{table}}」の検索用の索引を削除します。",
+        "rename": "表「{{table}}」またはその列の名前を変更します。",
+        "deleteRowsWhere": "「{{table}}」の既存データ{{count}}件を削除します。元に戻せません。",
+        "deleteRowsAll": "「{{table}}」のデータをすべて削除します。元に戻せません。",
+        "updateRowsWhere": "「{{table}}」の既存データ{{count}}件を書き換えます。",
+        "updateRowsAll": "「{{table}}」のデータをすべて書き換えます。",
+        "insertRows": "「{{table}}」にデータを追加します。",
+        "other": "既存のデータを変更する可能性がある処理を実行します。",
+        "inspectFailed": "変更内容を自動で確認できませんでした。適用する前にSQLを確認してください。"
+      }
+    },
+    "backups": {
+      "title": "バックアップ",
+      "empty": "バックアップはまだありません",
+      "restore": "復元",
+      "confirm": "今のデータをこのバックアップで置き換えますか？",
+      "restored": "バックアップを復元しました。",
+      "failed": "復元に失敗しました。"
+    }
+  },
+  "checkpoint": {
+    "dbDiverged": {
+      "title": "データベースもこの時点に戻しますか？",
+      "body": "この時点のアプリは古いデータ構造でした。データもこの時点に戻すか、今のデータを残すかを選べます。",
+      "lostRows": "この時点以降に追加された{{count}}件のデータが失われます",
+      "changedRows": "変更された{{count}}件のデータが元に戻ります",
+      "restoredRows": "削除された{{count}}件のデータが戻ります",
+      "droppedTable": "表「{{table}}」（{{count}}行）が削除されます",
+      "countOnly": "「{{table}}」は行単位の比較ができないため、件数は目安です。",
+      "backupNote": "戻す前のデータは自動でバックアップされるので、あとから元に戻せます。",
+      "noSnapshot": "この時点のデータの控えが無いため、アプリのコードだけを戻します。今のデータはそのまま残ります。",
+      "restoreData": "データも戻す",
+      "keepData": "今のデータを残す",
+      "keepWarning": "古い設計のままでは、今のデータでエラーが出る可能性があります。"
+    }
   },
   "statusBar": {
     "idle": "待機中",

@@ -7,6 +7,8 @@
  */
 
 import { sidecarFetch } from "../sidecar";
+import type { PendingMigrationSummary } from "../db-safety";
+import { useAppStore } from "../../store/useAppStore";
 import type { PreviewState, PreviewStatus, StateListener } from "./types";
 
 // ── boot() の有限リトライ設定 ────────────────────────────────────────────────
@@ -175,6 +177,12 @@ export class DesktopPreviewManager {
           }
           throw err;
         }
+        if (data && data.needsApproval === true && data.pendingMigrations) {
+          useAppStore.getState().setPendingMigrationApproval({
+            appId,
+            summary: data.pendingMigrations as PendingMigrationSummary,
+          });
+        }
         this._url = data.url;
         this.setState({ url: data.url, status: "ready", error: null });
         this.addLog(`Dev server ready at ${data.url}`);
@@ -243,6 +251,18 @@ export class DesktopPreviewManager {
       if (data && data.apiIgnored === true) {
         this.addLog("Preview sync ignored (not the active preview)");
         return;
+      }
+      if (data && data.needsApproval === true && data.pendingMigrations) {
+        useAppStore.getState().setPendingMigrationApproval({
+          appId,
+          summary: data.pendingMigrations as PendingMigrationSummary,
+        });
+      } else if (
+        data &&
+        data.needsApproval !== true &&
+        useAppStore.getState().pendingMigrationApproval?.appId === appId
+      ) {
+        useAppStore.getState().setPendingMigrationApproval(null);
       }
       if (data && data.apiRestarted === true) {
         this.addLog("API server restarted after src/server.ts changed");

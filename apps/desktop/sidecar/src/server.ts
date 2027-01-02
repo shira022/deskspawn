@@ -2158,6 +2158,10 @@ app.post('/api/db/backups/restore', async (req, res) => {
       return;
     }
 
+    await enqueueApiOp(async () => {
+      if (apiRunningDir === path.resolve(dir)) stopApiServer();
+    });
+
     const dataDir = path.join(dir, 'data');
     const dbPath = path.join(dataDir, 'app.db');
     fs.mkdirSync(dataDir, { recursive: true });
@@ -2190,9 +2194,6 @@ app.post('/api/db/backups/restore', async (req, res) => {
       fs.rmSync(tempPath, { force: true });
     }
 
-    await enqueueApiOp(async () => {
-      if (apiRunningDir === path.resolve(dir)) stopApiServer();
-    });
     res.json({ restored: true, fileName });
   } catch {
     res.status(500).json({ error: 'Failed to restore DB backup', errorCode: 'DB_BACKUP_RESTORE_FAILED' });
