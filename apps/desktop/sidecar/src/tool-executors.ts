@@ -55,7 +55,7 @@ export function getWorkspaceDir(): string {
 }
 
 // Shared constants
-export const IGNORED_DIRS = ['node_modules', 'target', '.deskspawn', '.git', 'dist', 'data'];
+export const IGNORED_DIRS = ['node_modules', 'target', '.deskspawn', '.git', 'dist'];
 
 // ── Security server HTTP helper ──────────────────────────────────────────────
 
@@ -504,7 +504,15 @@ export async function createCheckpoint(workspaceDir: string, checkpointId?: stri
     try {
       const appliedMigrations = await readAppliedMigrationIds(dbPath);
       await snapshotDatabase(dbPath, snapshotPath);
-      await fs.writeFile(metaPath, JSON.stringify({ appliedMigrations }), 'utf-8');
+      await fs.writeFile(
+        metaPath,
+        JSON.stringify(
+          appliedMigrations === null
+            ? { appliedMigrations: [], snapshotError: true }
+            : { appliedMigrations },
+        ),
+        'utf-8',
+      );
     } catch (e) {
       console.warn('[checkpoint] Failed to snapshot database', { checkpointId: id }, e);
       try {
@@ -543,11 +551,11 @@ export async function restoreCheckpoint(
   const snapshotAvailable = snapshotPath !== null;
   const hasCurrentDb = fsSync.existsSync(dbPath);
 
-  let checkpointMigrations: string[] = [];
+  let checkpointMigrations: string[] | null = null;
   if (fsSync.existsSync(metaPath)) {
-    checkpointMigrations = (await readMetaMigrations(metaPath)) ?? [];
+    checkpointMigrations = await readMetaMigrations(metaPath);
   }
-  if (checkpointMigrations.length === 0 && !fsSync.existsSync(metaPath) && snapshotPath) {
+  if (checkpointMigrations === null && !fsSync.existsSync(metaPath) && snapshotPath) {
     try {
       checkpointMigrations = await readAppliedMigrationIds(snapshotPath);
     } catch (e) {
@@ -555,7 +563,7 @@ export async function restoreCheckpoint(
     }
   }
 
-  let currentMigrations: string[] = [];
+  let currentMigrations: string[] | null = null;
   if (hasCurrentDb) {
     try {
       currentMigrations = await readAppliedMigrationIds(dbPath);
@@ -568,15 +576,17 @@ export async function restoreCheckpoint(
   let dbState: CheckpointRestoreResult['dbState'];
   if (!hasCurrentDb && !snapshotPath) {
     dbState = 'no_database';
+  } else if (checkpointMigrations === null || currentMigrations === null) {
+    dbState = 'diverged';
   } else {
     dbState = sameMigrationIds(checkpointMigrations, currentMigrations) ? 'in_sync' : 'diverged';
-    if (dbState === 'diverged' && snapshotPath && hasCurrentDb) {
-      try {
-        impact = await computeRestoreImpact(dbPath, snapshotPath);
-      } catch (e) {
-        console.warn('[checkpoint] Failed to compute restore impact', { checkpointId }, e);
-        impact = null;
-      }
+  }
+  if (dbState === 'diverged' && snapshotPath && hasCurrentDb) {
+    try {
+      impact = await computeRestoreImpact(dbPath, snapshotPath);
+    } catch (e) {
+      console.warn('[checkpoint] Failed to compute restore impact', { checkpointId }, e);
+      impact = null;
     }
   }
 
@@ -584,8 +594,8 @@ export async function restoreCheckpoint(
   return {
     dbState,
     dbRestored: false,
-    checkpointMigrations,
-    currentMigrations,
+    checkpointMigrations: checkpointMigrations ?? [],
+    currentMigrations: currentMigrations ?? [],
     snapshotAvailable,
     impact,
   };
@@ -615,8 +625,8 @@ export async function applyCheckpointDbRestore(
       backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-checkpoint-restore.db`;
       backupPath = confineToDir(backupDir, backupName);
     }
-    fsSync.copyFileSync(dbPath, backupPath);
-    pruneBackups(backupDir, 5);
+    await snapshotDatabase(dbPath, backupPath);
+    pruneBackups(backupDir, 5, backupName);
   }
 
   fsSync.mkdirSync(dataDir, { recursive: true });
@@ -675,11 +685,16 @@ export function deleteCheckpointsAfter(workspaceDir: string, beforeCheckpointId:
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
+function shouldSkipEntry(dir: string, name: string, rootDir: string): boolean {
+  if (IGNORED_DIRS.includes(name)) return true;
+  if (path.resolve(dir) !== path.resolve(rootDir)) return false;
+  return name === 'data' || name === '.db-snapshot' || name === '.db-meta.json';
+}
+
 function copyProjectFilesSync(srcDir: string, dstDir: string, rootDir: string) {
   const entries = fsSync.readdirSync(srcDir, { withFileTypes: true });
   for (const entry of entries) {
-    // Skip ignored directories (relative to the root)
-    if (entry.isDirectory() && IGNORED_DIRS.includes(entry.name)) continue;
+    if (shouldSkipEntry(srcDir, entry.name, rootDir)) continue;
 
     const srcPath = confineToDir(srcDir, entry.name);
     const dstPath = confineToDir(dstDir, entry.name);
@@ -700,7 +715,7 @@ function copyProjectFilesSync(srcDir: string, dstDir: string, rootDir: string) {
 function clearProjectFilesSync(workspaceDir: string) {
   const entries = fsSync.readdirSync(workspaceDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.isDirectory() && IGNORED_DIRS.includes(entry.name)) continue;
+    if (shouldSkipEntry(workspaceDir, entry.name, workspaceDir)) continue;
     const fullPath = confineToDir(workspaceDir, entry.name);
     try {
       fsSync.rmSync(fullPath, { recursive: true, force: true });

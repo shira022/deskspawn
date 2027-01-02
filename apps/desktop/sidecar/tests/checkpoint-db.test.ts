@@ -6,6 +6,7 @@ import {
   assertValidCheckpointId,
   confineToDir,
   pruneBackups,
+  readAppliedMigrationIds,
   setCheckpointDbDepsForTests,
   type DbRestoreImpact,
 } from '../src/checkpoint-db.js';
@@ -48,15 +49,20 @@ function cpDir(workspaceDir: string, id: string): string {
 }
 
 let diffCalls: Array<[string, string]> = [];
+let snapshotCalls: Array<[string, string]> = [];
 let failSnapshot = false;
 let failDiff = false;
+let failReadAppliedIds = false;
 
 beforeEach(() => {
   diffCalls = [];
+  snapshotCalls = [];
   failSnapshot = false;
   failDiff = false;
+  failReadAppliedIds = false;
   setCheckpointDbDepsForTests({
     readAppliedIds: async (dbPath: string) => {
+      if (failReadAppliedIds) return null;
       if (!fs.existsSync(dbPath)) return [];
       try {
         const parsed = JSON.parse(readDb(dbPath)) as { appliedMigrations?: unknown };
@@ -68,6 +74,7 @@ beforeEach(() => {
       }
     },
     snapshotDb: async (src: string, dest: string) => {
+      snapshotCalls.push([src, dest]);
       if (failSnapshot) throw new Error('snapshot failed');
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(src, dest);
@@ -128,6 +135,34 @@ describe('createCheckpoint (code/data separation)', () => {
       appliedMigrations: [],
       snapshotError: true,
     });
+  });
+
+  it('snapshots the DB and marks snapshotError when migration ids are unknown', async () => {
+    const dir = tempDir();
+    fs.writeFileSync(path.join(dir, 'src.ts'), 'ok');
+    writeDb(path.join(dir, 'data', 'app.db'), ['m1']);
+    failReadAppliedIds = true;
+
+    const id = await createCheckpoint(dir, 'cp-unknown-ids');
+    const dest = cpDir(dir, id);
+    expect(readDb(path.join(dest, '.db-snapshot', 'app.db'))).toBe(dbContent(['m1']));
+    expect(JSON.parse(readDb(path.join(dest, '.db-meta.json')))).toEqual({
+      appliedMigrations: [],
+      snapshotError: true,
+    });
+  });
+
+  it('includes nested src/data folders but excludes top-level data', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(path.join(dir, 'src', 'data'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'data', 'seed.ts'), 'export const seed = 1;');
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'data', 'ignored.txt'), 'do not copy');
+
+    const id = await createCheckpoint(dir, 'cp-nested-data');
+    const dest = cpDir(dir, id);
+    expect(readDb(path.join(dest, 'src', 'data', 'seed.ts'))).toBe('export const seed = 1;');
+    expect(fs.existsSync(path.join(dest, 'data'))).toBe(false);
   });
 });
 
@@ -204,6 +239,46 @@ describe('restoreCheckpoint', () => {
     expect(result.impact).toBeNull();
   });
 
+  it('restores nested src/data and does not copy .db-snapshot or .db-meta.json into workspace', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(path.join(dir, 'src', 'data'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'data', 'seed.ts'), 'seed-v1');
+    writeDb(path.join(dir, 'data', 'app.db'), ['m1']);
+    await createCheckpoint(dir, 'cp-nested-restore');
+
+    fs.writeFileSync(path.join(dir, 'src', 'data', 'seed.ts'), 'seed-edited');
+    const result = await restoreCheckpoint(dir, 'cp-nested-restore');
+    expect(readDb(path.join(dir, 'src', 'data', 'seed.ts'))).toBe('seed-v1');
+    expect(fs.existsSync(path.join(dir, '.db-snapshot'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, '.db-meta.json'))).toBe(false);
+    expect(result.dbState).toBe('in_sync');
+  });
+
+  it('reports diverged when current migration ids are unknown', async () => {
+    const dir = tempDir();
+    writeDb(path.join(dir, 'data', 'app.db'), ['m1']);
+    await createCheckpoint(dir, 'cp-unknown-current');
+    failReadAppliedIds = true;
+
+    const result = await restoreCheckpoint(dir, 'cp-unknown-current');
+    expect(result.dbState).toBe('diverged');
+    expect(result.checkpointMigrations).toEqual(['m1']);
+    expect(result.currentMigrations).toEqual([]);
+  });
+
+  it('reports diverged when checkpoint migration ids are unknown', async () => {
+    const dir = tempDir();
+    writeDb(path.join(dir, 'data', 'app.db'), ['m1']);
+    await createCheckpoint(dir, 'cp-unknown-meta');
+    fs.writeFileSync(path.join(cpDir(dir, 'cp-unknown-meta'), '.db-meta.json'), '{not json');
+    failReadAppliedIds = true;
+
+    const result = await restoreCheckpoint(dir, 'cp-unknown-meta');
+    expect(result.dbState).toBe('diverged');
+    expect(result.checkpointMigrations).toEqual([]);
+    expect(result.currentMigrations).toEqual([]);
+  });
+
   it('detects a legacy data/app.db snapshot without overwriting current data', async () => {
     const dir = tempDir();
     const legacy = cpDir(dir, 'cp-legacy');
@@ -231,8 +306,11 @@ describe('applyCheckpointDbRestore', () => {
     fs.writeFileSync(path.join(dir, 'data', 'app.db-shm'), 'shm');
     writeDb(path.join(cpDir(dir, 'cp-restore'), '.db-snapshot', 'app.db'), ['snapshot-only']);
 
+    snapshotCalls = [];
     await applyCheckpointDbRestore(dir, 'cp-restore');
     expect(readDb(path.join(dir, 'data', 'app.db'))).toBe(dbContent(['snapshot-only']));
+    expect(snapshotCalls).toHaveLength(1);
+    expect(snapshotCalls[0][0]).toBe(path.join(dir, 'data', 'app.db'));
     expect(fs.existsSync(path.join(dir, 'data', 'app.db-wal'))).toBe(false);
     expect(fs.existsSync(path.join(dir, 'data', 'app.db-shm'))).toBe(false);
 
@@ -257,6 +335,18 @@ describe('applyCheckpointDbRestore', () => {
     expect(backups).toHaveLength(5);
     expect(backups.every((name) => name.includes('-pre-checkpoint-restore.db'))).toBe(true);
     expect(readDb(path.join(dir, 'data', 'app.db'))).toBe(dbContent(['snapshot']));
+  });
+
+  it('throws and leaves app.db intact when the safety snapshot fails', async () => {
+    const dir = tempDir();
+    writeDb(path.join(dir, 'data', 'app.db'), ['current-only']);
+    writeDb(path.join(cpDir(dir, 'cp-fail-backup'), '.db-snapshot', 'app.db'), ['snapshot']);
+    failSnapshot = true;
+
+    await expect(applyCheckpointDbRestore(dir, 'cp-fail-backup')).rejects.toThrow(
+      'snapshot failed',
+    );
+    expect(readDb(path.join(dir, 'data', 'app.db'))).toBe(dbContent(['current-only']));
   });
 
   it('throws when no snapshot is available', async () => {
@@ -310,5 +400,40 @@ describe('pruneBackups', () => {
       '2027-01-08-backup.db',
       'notes.txt',
     ]);
+  });
+
+  it('never deletes keepFileName even when pruning to the limit', () => {
+    const dir = tempDir();
+    for (let i = 1; i <= 7; i++) {
+      fs.writeFileSync(path.join(dir, `2027-01-0${i}-backup.db`), `db-${i}`);
+    }
+    pruneBackups(dir, 5, '2027-01-01-backup.db');
+    expect(fs.readdirSync(dir).sort()).toEqual([
+      '2027-01-01-backup.db',
+      '2027-01-04-backup.db',
+      '2027-01-05-backup.db',
+      '2027-01-06-backup.db',
+      '2027-01-07-backup.db',
+    ]);
+  });
+});
+
+describe('readAppliedMigrationIds', () => {
+  it('returns null when the injected reader fails', async () => {
+    setCheckpointDbDepsForTests({
+      readAppliedIds: async () => null,
+    });
+    expect(await readAppliedMigrationIds('/unused/app.db')).toBeNull();
+  });
+
+  it('returns null when the bun script outputs unparseable text', async () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'app.db');
+    fs.writeFileSync(dbPath, 'not a real db');
+    const fakeBun = path.join(dir, 'fake-bun.sh');
+    fs.writeFileSync(fakeBun, '#!/bin/sh\necho "not json"\n', 'utf-8');
+    fs.chmodSync(fakeBun, 0o755);
+    setCheckpointDbDepsForTests({ bunPath: fakeBun });
+    expect(await readAppliedMigrationIds(dbPath)).toBeNull();
   });
 });

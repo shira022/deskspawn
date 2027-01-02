@@ -319,6 +319,14 @@ describe("getTemplateFiles isDesktop (full-stack, ADR-010)", () => {
     expect(db).toContain(".deskspawn");
     expect(db).toContain("db-backups");
     expect(db).toContain("const maxBackups = 5;");
+    expect(db).toContain("applied.size > 0");
+    expect(db).toContain('replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40)');
+    expect(db).toContain('new Error("database backup failed; migration aborted")');
+    expect(db).toContain('console.warn("database backup failed")');
+    expect(db).toContain("console.warn(\"database backup prune failed\")");
+    expect(db).toContain("function splitSqlStatements(");
+    expect(db).toContain("splitSqlStatements(migration.sql)");
+    expect(db).not.toContain('.split(";")');
     expect(db).toContain("migrate(db)");
     expect(fileContent("src/server.test.ts")).toContain("migrate(db)");
   });

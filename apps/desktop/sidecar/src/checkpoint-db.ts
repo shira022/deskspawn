@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawnCapture } from './safe-child.js';
 
 export function assertValidCheckpointId(id: string): void {
   if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
@@ -36,7 +36,7 @@ export interface DbRestoreImpact {
 
 export interface CheckpointDbDeps {
   bunPath?: string | null;
-  readAppliedIds?: (dbPath: string) => Promise<string[]>;
+  readAppliedIds?: (dbPath: string) => Promise<string[] | null>;
   snapshotDb?: (srcDbPath: string, destDbPath: string) => Promise<void>;
   diffDb?: (currentDbPath: string, snapshotDbPath: string) => Promise<DbRestoreImpact>;
 }
@@ -47,44 +47,15 @@ export function setCheckpointDbDepsForTests(deps: CheckpointDbDeps | null): void
   overrideDeps = deps;
 }
 
-function resolveBunPath(deps?: CheckpointDbDeps): string {
-  const fromDeps = deps?.bunPath;
-  if (typeof fromDeps === 'string' && fromDeps.trim()) return fromDeps.trim();
-  return process.env.BUN_PATH || 'bun';
-}
-
-function runBunScript(script: string, args: string[], deps?: CheckpointDbDeps): Promise<string> {
-  const bun = resolveBunPath(deps);
-  return new Promise((resolve, reject) => {
-    let child: ReturnType<typeof spawn> | null = null;
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    const finish = (err: Error | null, out?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (err) reject(err);
-      else resolve(out ?? '');
-    };
-    const timer = setTimeout(() => {
-      try { child?.kill('SIGKILL'); } catch { /* already gone */ }
-      finish(new Error('checkpoint DB script timed out'));
-    }, 10_000);
-    try {
-      child = spawn(bun, ['-e', script, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (e) {
-      finish(e instanceof Error ? e : new Error(String(e)));
-      return;
-    }
-    child.stdout?.on('data', (d: Buffer) => { stdout += d.toString(); });
-    child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
-    child.on('error', (e) => finish(e));
-    child.on('close', (code) => {
-      if (code === 0) finish(null, stdout.trim());
-      else finish(new Error(`checkpoint DB script failed (exit ${code}): ${stderr.trim().slice(0, 500)}`));
-    });
-  });
+async function runScript(
+  script: string,
+  args: string[],
+  cwd: string,
+  bunPath?: string | null,
+): Promise<string | null> {
+  const bun = bunPath === undefined ? process.env.BUN_PATH || 'bun' : bunPath || null;
+  if (!bun) return null;
+  return spawnCapture(bun, ['-e', script, ...args], { cwd, env: {} });
 }
 
 const READ_APPLIED_IDS_SCRIPT = `import { Database } from "bun:sqlite";
@@ -113,6 +84,9 @@ const uri = "file:" + encodeURI(process.argv[2].split(String.fromCharCode(92)).j
 cur.exec("ATTACH DATABASE '" + uri.replace(/'/g, "''") + "' AS snap");
 const list = (schema) => cur.query("SELECT name FROM " + schema + ".sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => r.name);
 const count = (schema, table) => Number(cur.query("SELECT COUNT(*) FROM " + schema + "." + q(table)).get()["COUNT(*)"]);
+const MAX_TABLE_ROWS = 20000;
+const MAX_TOTAL_ROWS = 50000;
+let loadedRows = 0;
 const curTables = list("main");
 const snapTables = list("snap");
 const curSet = new Set(curTables);
@@ -129,6 +103,19 @@ for (const table of snapTables) {
 }
 for (const table of curTables) {
   if (!snapSet.has(table)) continue;
+  const curCount = count("main", table);
+  const snapCount = count("snap", table);
+  if (curCount > MAX_TABLE_ROWS || snapCount > MAX_TABLE_ROWS || loadedRows + curCount + snapCount > MAX_TOTAL_ROWS) {
+    tables.push({
+      table,
+      rowsLost: Math.max(0, curCount - snapCount),
+      rowsRestored: Math.max(0, snapCount - curCount),
+      rowsChanged: 0,
+      countOnly: true,
+    });
+    continue;
+  }
+  loadedRows += curCount + snapCount;
   const curInfo = cur.query("PRAGMA main.table_info(" + lit(table) + ")").all();
   const snapInfo = cur.query("PRAGMA snap.table_info(" + lit(table) + ")").all();
   const colNames = [];
@@ -184,15 +171,20 @@ console.log(JSON.stringify({
 }));
 cur.close();`;
 
-async function defaultReadAppliedMigrationIds(dbPath: string, deps?: CheckpointDbDeps): Promise<string[]> {
+async function defaultReadAppliedMigrationIds(
+  dbPath: string,
+  deps?: CheckpointDbDeps,
+): Promise<string[] | null> {
   const resolved = confineToDir(path.dirname(dbPath), path.basename(dbPath));
   if (!fs.existsSync(resolved)) return [];
-  const out = await runBunScript(READ_APPLIED_IDS_SCRIPT, [resolved], deps);
+  const out = await runScript(READ_APPLIED_IDS_SCRIPT, [resolved], path.dirname(resolved), deps?.bunPath);
+  if (out === null) return null;
   try {
     const parsed = JSON.parse(out) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((id): id is string => typeof id === 'string');
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -205,7 +197,8 @@ async function defaultSnapshotDatabase(
   const dest = confineToDir(path.dirname(destDbPath), path.basename(destDbPath));
   await fsp.mkdir(path.dirname(dest), { recursive: true });
   await fsp.rm(dest, { force: true });
-  await runBunScript(SNAPSHOT_DB_SCRIPT, [src, dest], deps);
+  const out = await runScript(SNAPSHOT_DB_SCRIPT, [src, dest], path.dirname(src), deps?.bunPath);
+  if (out === null) throw new Error('checkpoint DB snapshot failed');
 }
 
 async function defaultComputeRestoreImpact(
@@ -215,7 +208,8 @@ async function defaultComputeRestoreImpact(
 ): Promise<DbRestoreImpact> {
   const current = confineToDir(path.dirname(currentDbPath), path.basename(currentDbPath));
   const snapshot = confineToDir(path.dirname(snapshotDbPath), path.basename(snapshotDbPath));
-  const out = await runBunScript(DIFF_DB_SCRIPT, [current, snapshot], deps);
+  const out = await runScript(DIFF_DB_SCRIPT, [current, snapshot], path.dirname(current), deps?.bunPath);
+  if (out === null) throw new Error('checkpoint DB diff failed');
   const parsed = JSON.parse(out) as DbRestoreImpact;
   if (
     !parsed ||
@@ -233,7 +227,7 @@ async function defaultComputeRestoreImpact(
 export async function readAppliedMigrationIds(
   dbPath: string,
   deps?: CheckpointDbDeps,
-): Promise<string[]> {
+): Promise<string[] | null> {
   const active = deps ?? overrideDeps ?? undefined;
   if (active?.readAppliedIds) return active.readAppliedIds(dbPath);
   return defaultReadAppliedMigrationIds(dbPath, active);
@@ -259,13 +253,22 @@ export async function computeRestoreImpact(
   return defaultComputeRestoreImpact(currentDbPath, snapshotDbPath, active);
 }
 
-export function pruneBackups(dir: string, max = 5): void {
+export function pruneBackups(dir: string, max = 5, keepFileName?: string): void {
   if (!fs.existsSync(dir)) return;
+  const keep = typeof keepFileName === 'string' &&
+    keepFileName.length > 0 &&
+    !keepFileName.includes(path.sep) &&
+    keepFileName !== '..' &&
+    fs.existsSync(confineToDir(dir, keepFileName)) &&
+    fs.statSync(confineToDir(dir, keepFileName)).isFile()
+    ? keepFileName
+    : null;
   const files = fs.readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.db'))
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.db') && entry.name !== keep)
     .map((entry) => entry.name)
     .sort();
-  const excess = files.length - Math.max(0, max);
+  const keepCount = Math.max(0, max - (keep ? 1 : 0));
+  const excess = files.length - keepCount;
   for (const name of files.slice(0, Math.max(0, excess))) {
     try {
       fs.unlinkSync(confineToDir(dir, name));

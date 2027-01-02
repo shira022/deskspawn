@@ -6,6 +6,7 @@ import {
   classifyMigration,
   classifyStatement,
   inspectFailedSummary,
+  parseMigrationsFromDbTs,
   splitStatements,
   summarizePendingMigrations,
   type MigrationChange,
@@ -37,6 +38,79 @@ describe('splitStatements', () => {
     expect(splitStatements(' ; ; INSERT INTO t VALUES (\'it\'\'s; ok\'); ; ')).toEqual([
       "INSERT INTO t VALUES ('it''s; ok')",
     ]);
+  });
+
+  it('does not treat backslash as an escape inside SQL strings', () => {
+    const statements = splitStatements(
+      "INSERT INTO t VALUES ('a\\'); DROP TABLE users; --')",
+    );
+    expect(statements).toEqual([
+      "INSERT INTO t VALUES ('a\\')",
+      'DROP TABLE users',
+    ]);
+    const second = classifyStatement(statements[1]);
+    expect(second.kind).toBe('drop_table');
+    expect(second.destructive).toBe(true);
+  });
+
+  it('keeps semicolons inside double-quoted and single-quoted literals', () => {
+    expect(splitStatements('DELETE FROM notes WHERE title = \'a;b\';')).toEqual([
+      "DELETE FROM notes WHERE title = 'a;b'",
+    ]);
+  });
+});
+
+describe('parseMigrationsFromDbTs', () => {
+  it('parses static MIGRATIONS with concatenation, comments and doubled quotes', () => {
+    const source = [
+      'import { Database } from "bun:sqlite";',
+      'export const MIGRATIONS: { id: string; sql: string }[] = [',
+      '  // initial schema',
+      '  {',
+      '    id: "001_init",',
+      '    sql:',
+      '      "CREATE TABLE IF NOT EXISTS notes (" +',
+      '      "id TEXT PRIMARY KEY," +',
+      '      " title TEXT NOT NULL DEFAULT \'\'no title\'\');" +',
+      '      /* index */ "CREATE INDEX idx_notes_title ON notes(title);",',
+      '  },',
+      '  {',
+      "    id: '002_single',",
+      "    sql: \"INSERT INTO notes (id, title) VALUES ('a', 'it''s ok');\",",
+      '  },',
+      '  {',
+      '    id: "003_doubled",',
+      '    sql: "INSERT INTO notes (id, title) VALUES (\'c\', ""quoted;value"");",',
+      '  },',
+      '];',
+    ].join('\n');
+    expect(parseMigrationsFromDbTs(source)).toEqual([
+      {
+        id: '001_init',
+        sql: "CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT ''no title'');CREATE INDEX idx_notes_title ON notes(title);",
+      },
+      {
+        id: '002_single',
+        sql: "INSERT INTO notes (id, title) VALUES ('a', 'it''s ok');",
+      },
+      {
+        id: '003_doubled',
+        sql: 'INSERT INTO notes (id, title) VALUES (\'c\', "quoted;value");',
+      },
+    ]);
+  });
+
+  it('rejects template expressions, identifiers and missing MIGRATIONS', () => {
+    expect(() => parseMigrationsFromDbTs('export const x = 1;')).toThrow();
+    expect(() => parseMigrationsFromDbTs(
+      'const MIGRATIONS = [{ id: "1", sql: `CREATE TABLE ${name} (id TEXT)` }];',
+    )).toThrow('unsupported migration literal');
+    expect(() => parseMigrationsFromDbTs(
+      'const MIGRATIONS = [{ id: "1", sql: SOME_CONST + "CREATE TABLE t (id TEXT)" }];',
+    )).toThrow('unsupported migration literal');
+    expect(() => parseMigrationsFromDbTs(
+      'const MIGRATIONS = [{ id: "1", sql: foo() }];',
+    )).toThrow('unsupported migration literal');
   });
 });
 
@@ -78,6 +152,7 @@ describe('classifyStatement', () => {
         table: 'notes',
         columns: ['title'],
         params: { table: 'notes', column: 'title' },
+        summaryKey: 'db.migrationApproval.change.addRequiredColumn',
       },
     },
     {
@@ -113,9 +188,8 @@ describe('classifyStatement', () => {
       sql: 'DROP INDEX IF EXISTS idx_notes_created_at;',
       expected: {
         kind: 'drop_index',
-        destructive: true,
-        table: 'idx_notes_created_at',
-        params: { table: 'idx_notes_created_at' },
+        destructive: false,
+        params: { index: 'idx_notes_created_at' },
         summaryKey: 'db.migrationApproval.change.dropIndex',
       },
     },
@@ -155,13 +229,30 @@ describe('classifyStatement', () => {
         table: 'notes',
         hasWhere: true,
         params: { table: 'notes' },
-        summaryKey: 'db.migrationApproval.change.deleteRows',
+        summaryKey: 'db.migrationApproval.change.deleteRowsWhere',
+      },
+    },
+    {
+      name: 'delete with semicolon inside string handled',
+      sql: "DELETE FROM notes WHERE title = 'a; DROP TABLE users; --';",
+      expected: {
+        kind: 'delete_rows',
+        destructive: false,
+        table: 'notes',
+        hasWhere: true,
+        summaryKey: 'db.migrationApproval.change.deleteRowsWhere',
       },
     },
     {
       name: 'delete without WHERE is destructive',
       sql: 'DELETE FROM notes;',
-      expected: { kind: 'delete_rows', destructive: true, table: 'notes', hasWhere: false },
+      expected: {
+        kind: 'delete_rows',
+        destructive: true,
+        table: 'notes',
+        hasWhere: false,
+        summaryKey: 'db.migrationApproval.change.deleteRowsAll',
+      },
     },
     {
       name: 'update with WHERE is safe',
@@ -172,13 +263,46 @@ describe('classifyStatement', () => {
         table: 'notes',
         hasWhere: true,
         params: { table: 'notes' },
-        summaryKey: 'db.migrationApproval.change.updateRows',
+        summaryKey: 'db.migrationApproval.change.updateRowsWhere',
+      },
+    },
+    {
+      name: 'update with OR conflict clause and WHERE is safe',
+      sql: "UPDATE OR IGNORE notes SET body = 'x' WHERE id = 1;",
+      expected: {
+        kind: 'update_rows',
+        destructive: false,
+        table: 'notes',
+        hasWhere: true,
+        summaryKey: 'db.migrationApproval.change.updateRowsWhere',
+      },
+    },
+    {
+      name: 'update with subquery WHERE in SET is destructive',
+      sql: 'UPDATE notes SET body = (SELECT title FROM other WHERE id = 1);',
+      expected: {
+        kind: 'update_rows',
+        destructive: true,
+        table: 'notes',
+        hasWhere: false,
+        summaryKey: 'db.migrationApproval.change.updateRowsAll',
       },
     },
     {
       name: 'update without WHERE is destructive',
       sql: "UPDATE notes SET body = 'x';",
-      expected: { kind: 'update_rows', destructive: true, table: 'notes', hasWhere: false },
+      expected: {
+        kind: 'update_rows',
+        destructive: true,
+        table: 'notes',
+        hasWhere: false,
+        summaryKey: 'db.migrationApproval.change.updateRowsAll',
+      },
+    },
+    {
+      name: 'unrecognized UPDATE OR shape falls back to destructive other',
+      sql: 'UPDATE OR BOGUS notes SET body = 1;',
+      expected: { kind: 'other', destructive: true, params: undefined },
     },
     {
       name: 'insert',
@@ -242,6 +366,9 @@ describe('classifyStatement', () => {
       if (params === undefined && 'params' in item.expected) {
         expect(result.params).toBeUndefined();
       }
+      if ('table' in item.expected && item.expected.table === undefined) {
+        expect(result.table).toBeUndefined();
+      }
       expect(typeof result.sql).toBe('string');
       expect(result.sql.length).toBeGreaterThan(0);
     });
@@ -258,6 +385,7 @@ describe('classifyMigration', () => {
     expect(changes.map((c) => c.kind)).toEqual(['add_table', 'add_column', 'delete_rows']);
     expect(changes.map((c) => c.destructive)).toEqual([false, true, true]);
     expect(changes[0].summaryKey).toBe('db.migrationApproval.change.addTable');
+    expect(changes[1].summaryKey).toBe('db.migrationApproval.change.addRequiredColumn');
   });
 });
 
@@ -341,6 +469,56 @@ describe('summarizePendingMigrations', () => {
       if (previousBunPath === undefined) delete process.env.BUN_PATH;
       else process.env.BUN_PATH = previousBunPath;
     }
+  });
+
+  it('reads MIGRATIONS statically from src/lib/db.ts without executing bun', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'src', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'data', 'app.db'), '');
+    fs.writeFileSync(
+      path.join(tmpDir, 'src', 'lib', 'db.ts'),
+      [
+        'export const MIGRATIONS: { id: string; sql: string }[] = [',
+        '  { id: "001_init", sql: "CREATE TABLE notes (id TEXT);" },',
+        '];',
+      ].join('\n'),
+    );
+    const summary = await summarizePendingMigrations(tmpDir, {
+      bunPath: null,
+      readAppliedIds: async () => ({ exists: true, ids: [] }),
+    });
+    expect(summary.pending).toHaveLength(1);
+    expect(summary.pending[0].changes[0]).toMatchObject({
+      kind: 'add_table',
+      table: 'notes',
+      destructive: false,
+    });
+  });
+
+  it('does not build a count query for subquery WHERE or semicolons inside strings', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'data', 'app.db'), '');
+    const calls: string[] = [];
+    const summary = await summarizePendingMigrations(tmpDir, {
+      readMigrations: async () => [
+        {
+          id: '001_subquery',
+          sql: 'UPDATE notes SET body = (SELECT title FROM other WHERE id = 1);',
+        },
+        {
+          id: '002_semi',
+          sql: "DELETE FROM notes WHERE title = 'a;b';",
+        },
+      ],
+      readAppliedIds: async () => ({ exists: true, ids: [] }),
+      countRows: async (_p, sql) => {
+        calls.push(sql);
+        return 1;
+      },
+    });
+    expect(calls).toEqual([]);
+    expect(summary.pending[0].changes[0].rowsAffected).toBeUndefined();
+    expect(summary.pending[1].changes[0].rowsAffected).toBeUndefined();
   });
 
   it('fails closed on inspector failure', async () => {

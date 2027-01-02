@@ -323,6 +323,59 @@ export const MIGRATIONS: { id: string; sql: string }[] = [
   },
 ];
 
+function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = "";
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\\n") i++;
+      current += " ";
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
+      i = Math.min(n, i + 2);
+      current += " ";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      current += ch;
+      i++;
+      while (i < n) {
+        const c = sql[i];
+        current += c;
+        i++;
+        if (c === quote) {
+          if (i < n && sql[i] === quote) {
+            current += sql[i++];
+            continue;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === ";") {
+      const trimmed = current.trim();
+      if (trimmed) statements.push(trimmed);
+      current = "";
+      i++;
+      continue;
+    }
+    current += ch;
+    i++;
+  }
+  const trimmed = current.trim();
+  if (trimmed) statements.push(trimmed);
+  return statements;
+}
+
 export function migrate(
   db: Database,
   migrations = MIGRATIONS,
@@ -337,27 +390,34 @@ export function migrate(
   const pending = migrations.filter((migration) => !applied.has(migration.id));
   if (pending.length === 0) return;
 
-  if (dbPath && existsSync(dbPath)) {
+  if (dbPath && applied.size > 0 && existsSync(dbPath)) {
     const backupDir = path.resolve(path.dirname(dbPath), "..", ".deskspawn", "db-backups");
-    mkdirSync(backupDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const backupPath = path.join(backupDir, \`\${stamp}-\${pending[0].id}.db\`);
-    db.query("VACUUM INTO ?").run(backupPath);
-    const maxBackups = 5;
-    const files = readdirSync(backupDir)
-      .filter((name) => name.endsWith(".db"))
-      .sort();
-    for (const name of files.slice(0, Math.max(0, files.length - maxBackups))) {
-      unlinkSync(path.join(backupDir, name));
+    const safeId = pending[0].id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40);
+    try {
+      mkdirSync(backupDir, { recursive: true });
+      const backupPath = path.join(backupDir, \`\${stamp}-\${safeId}.db\`);
+      db.query("VACUUM INTO ?").run(backupPath);
+    } catch {
+      console.warn("database backup failed");
+      throw new Error("database backup failed; migration aborted");
+    }
+    try {
+      const maxBackups = 5;
+      const files = readdirSync(backupDir)
+        .filter((name) => name.endsWith(".db"))
+        .sort();
+      for (const name of files.slice(0, Math.max(0, files.length - maxBackups))) {
+        unlinkSync(path.join(backupDir, name));
+      }
+    } catch {
+      console.warn("database backup prune failed");
     }
   }
 
   const apply = db.transaction((batch: { id: string; sql: string }[]) => {
     for (const migration of batch) {
-      const statements = migration.sql
-        .split(";")
-        .map((statement) => statement.trim())
-        .filter(Boolean);
+      const statements = splitSqlStatements(migration.sql);
       for (const statement of statements) {
         db.query(statement).run();
       }
