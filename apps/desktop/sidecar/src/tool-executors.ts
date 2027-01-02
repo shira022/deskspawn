@@ -5,7 +5,9 @@ import os from 'os';
 import crypto from 'crypto';
 import type { Artifact, Action, TemplateAction } from './types.js';
 import {
+  assertValidCheckpointId,
   computeRestoreImpact,
+  confineToDir,
   pruneBackups,
   readAppliedMigrationIds,
   snapshotDatabase,
@@ -35,7 +37,7 @@ let _workspaceDir = DEFAULT_WORKSPACE;
 
 export function setWorkspaceDir(dir: string) {
   _workspaceDir = path.resolve(dir);
-  console.log(`[tool-executors] Workspace dir set to: ${_workspaceDir}`);
+  console.log('[tool-executors] Workspace dir set to', { workspaceDir: _workspaceDir });
   // Notify the Rust security server about the workspace change
   if (SECURITY_SERVER_URL) {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -453,10 +455,11 @@ export interface CheckpointRestoreResult {
 }
 
 function checkpointSnapshotPath(workspaceDir: string, checkpointId: string): string | null {
-  const cpDir = path.join(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME, checkpointId);
-  const modern = path.join(cpDir, '.db-snapshot', 'app.db');
+  assertValidCheckpointId(checkpointId);
+  const cpDir = confineToDir(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME, checkpointId);
+  const modern = confineToDir(cpDir, '.db-snapshot', 'app.db');
   if (fsSync.existsSync(modern)) return modern;
-  const legacy = path.join(cpDir, 'data', 'app.db');
+  const legacy = confineToDir(cpDir, 'data', 'app.db');
   if (fsSync.existsSync(legacy)) return legacy;
   return null;
 }
@@ -468,38 +471,42 @@ function sameMigrationIds(a: string[], b: string[]): boolean {
 }
 
 async function readMetaMigrations(metaPath: string): Promise<string[] | null> {
+  const resolved = confineToDir(path.dirname(metaPath), path.basename(metaPath));
   try {
-    const raw = fsSync.readFileSync(metaPath, 'utf-8');
+    const raw = fsSync.readFileSync(resolved, 'utf-8');
     const parsed = JSON.parse(raw) as { appliedMigrations?: unknown };
     if (Array.isArray(parsed?.appliedMigrations)) {
       return parsed.appliedMigrations.filter((id): id is string => typeof id === 'string');
     }
   } catch (e) {
-    console.warn(`[checkpoint] Failed to read ${metaPath}:`, e);
+    console.warn('[checkpoint] Failed to read DB meta', { metaPath: resolved }, e);
   }
   return null;
 }
 
 export async function createCheckpoint(workspaceDir: string, checkpointId?: string): Promise<string> {
-  const deskspawnDir = path.join(workspaceDir, '.deskspawn');
-  const checkpointsDir = path.join(deskspawnDir, CHECKPOINTS_DIR_NAME);
+  if (checkpointId !== undefined) assertValidCheckpointId(checkpointId);
+  const id = checkpointId || crypto.randomUUID();
+  assertValidCheckpointId(id);
+  const deskspawnDir = confineToDir(workspaceDir, '.deskspawn');
+  const checkpointsDir = confineToDir(deskspawnDir, CHECKPOINTS_DIR_NAME);
   fsSync.mkdirSync(checkpointsDir, { recursive: true });
 
-  const id = checkpointId || crypto.randomUUID();
-  const destDir = path.join(checkpointsDir, id);
+  const destDir = confineToDir(checkpointsDir, id);
   fsSync.mkdirSync(destDir, { recursive: true });
 
   copyProjectFilesSync(workspaceDir, destDir, workspaceDir);
 
-  const dbPath = path.join(workspaceDir, 'data', 'app.db');
+  const dbPath = confineToDir(workspaceDir, 'data', 'app.db');
   if (fsSync.existsSync(dbPath)) {
-    const metaPath = path.join(destDir, '.db-meta.json');
+    const metaPath = confineToDir(destDir, '.db-meta.json');
+    const snapshotPath = confineToDir(destDir, '.db-snapshot', 'app.db');
     try {
       const appliedMigrations = await readAppliedMigrationIds(dbPath);
-      await snapshotDatabase(dbPath, path.join(destDir, '.db-snapshot', 'app.db'));
+      await snapshotDatabase(dbPath, snapshotPath);
       await fs.writeFile(metaPath, JSON.stringify({ appliedMigrations }), 'utf-8');
     } catch (e) {
-      console.warn(`[checkpoint] Failed to snapshot database for ${id}:`, e);
+      console.warn('[checkpoint] Failed to snapshot database', { checkpointId: id }, e);
       try {
         await fs.writeFile(
           metaPath,
@@ -507,12 +514,12 @@ export async function createCheckpoint(workspaceDir: string, checkpointId?: stri
           'utf-8',
         );
       } catch (metaError) {
-        console.warn(`[checkpoint] Failed to write DB meta for ${id}:`, metaError);
+        console.warn('[checkpoint] Failed to write DB meta', { checkpointId: id }, metaError);
       }
     }
   }
 
-  console.log(`[checkpoint] Created checkpoint ${id} (${destDir})`);
+  console.log('[checkpoint] Created checkpoint', { checkpointId: id, destDir });
   return id;
 }
 
@@ -520,7 +527,8 @@ export async function restoreCheckpoint(
   workspaceDir: string,
   checkpointId: string,
 ): Promise<CheckpointRestoreResult> {
-  const srcDir = path.join(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME, checkpointId);
+  assertValidCheckpointId(checkpointId);
+  const srcDir = confineToDir(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME, checkpointId);
 
   if (!fsSync.existsSync(srcDir)) {
     throw new Error(`Checkpoint not found: ${checkpointId}`);
@@ -529,8 +537,8 @@ export async function restoreCheckpoint(
   clearProjectFilesSync(workspaceDir);
   copyProjectFilesSync(srcDir, workspaceDir, srcDir);
 
-  const dbPath = path.join(workspaceDir, 'data', 'app.db');
-  const metaPath = path.join(srcDir, '.db-meta.json');
+  const dbPath = confineToDir(workspaceDir, 'data', 'app.db');
+  const metaPath = confineToDir(srcDir, '.db-meta.json');
   const snapshotPath = checkpointSnapshotPath(workspaceDir, checkpointId);
   const snapshotAvailable = snapshotPath !== null;
   const hasCurrentDb = fsSync.existsSync(dbPath);
@@ -543,7 +551,7 @@ export async function restoreCheckpoint(
     try {
       checkpointMigrations = await readAppliedMigrationIds(snapshotPath);
     } catch (e) {
-      console.warn(`[checkpoint] Failed to read snapshot migration ids for ${checkpointId}:`, e);
+      console.warn('[checkpoint] Failed to read snapshot migration ids', { checkpointId }, e);
     }
   }
 
@@ -552,7 +560,7 @@ export async function restoreCheckpoint(
     try {
       currentMigrations = await readAppliedMigrationIds(dbPath);
     } catch (e) {
-      console.warn(`[checkpoint] Failed to read current migration ids:`, e);
+      console.warn('[checkpoint] Failed to read current migration ids', e);
     }
   }
 
@@ -566,13 +574,13 @@ export async function restoreCheckpoint(
       try {
         impact = await computeRestoreImpact(dbPath, snapshotPath);
       } catch (e) {
-        console.warn(`[checkpoint] Failed to compute restore impact for ${checkpointId}:`, e);
+        console.warn('[checkpoint] Failed to compute restore impact', { checkpointId }, e);
         impact = null;
       }
     }
   }
 
-  console.log(`[checkpoint] Restored checkpoint ${checkpointId} (dbState=${dbState})`);
+  console.log('[checkpoint] Restored checkpoint', { checkpointId, dbState });
   return {
     dbState,
     dbRestored: false,
@@ -587,28 +595,25 @@ export async function applyCheckpointDbRestore(
   workspaceDir: string,
   checkpointId: string,
 ): Promise<void> {
+  assertValidCheckpointId(checkpointId);
   const snapshotPath = checkpointSnapshotPath(workspaceDir, checkpointId);
   if (!snapshotPath) {
     throw new Error('Checkpoint DB snapshot not found');
   }
 
-  const dataDir = path.join(workspaceDir, 'data');
-  const dbPath = path.join(dataDir, 'app.db');
-  const backupDir = path.join(workspaceDir, '.deskspawn', 'db-backups');
+  const dataDir = confineToDir(workspaceDir, 'data');
+  const dbPath = confineToDir(dataDir, 'app.db');
+  const backupDir = confineToDir(workspaceDir, '.deskspawn', 'db-backups');
 
   if (fsSync.existsSync(dbPath)) {
     fsSync.mkdirSync(backupDir, { recursive: true });
     let stampMs = Date.now();
-    let backupPath = path.join(
-      backupDir,
-      `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-checkpoint-restore.db`,
-    );
+    let backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-checkpoint-restore.db`;
+    let backupPath = confineToDir(backupDir, backupName);
     while (fsSync.existsSync(backupPath)) {
       stampMs += 1;
-      backupPath = path.join(
-        backupDir,
-        `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-checkpoint-restore.db`,
-      );
+      backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-checkpoint-restore.db`;
+      backupPath = confineToDir(backupDir, backupName);
     }
     fsSync.copyFileSync(dbPath, backupPath);
     pruneBackups(backupDir, 5);
@@ -617,17 +622,17 @@ export async function applyCheckpointDbRestore(
   fsSync.mkdirSync(dataDir, { recursive: true });
   fsSync.copyFileSync(snapshotPath, dbPath);
   for (const suffix of ['-wal', '-shm']) {
-    const sidecarPath = dbPath + suffix;
+    const sidecarPath = confineToDir(dataDir, `app.db${suffix}`);
     if (fsSync.existsSync(sidecarPath)) fsSync.rmSync(sidecarPath, { force: true });
   }
-  console.log(`[checkpoint] Applied DB restore from checkpoint ${checkpointId}`);
+  console.log('[checkpoint] Applied DB restore', { checkpointId });
 }
 
 /**
  * List checkpoints for a workspace, newest first.
  */
 export function listCheckpoints(workspaceDir: string): { id: string; createdAt: Date }[] {
-  const checkpointsDir = path.join(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME);
+  const checkpointsDir = confineToDir(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME);
   if (!fsSync.existsSync(checkpointsDir)) return [];
 
   const entries = fsSync.readdirSync(checkpointsDir, { withFileTypes: true });
@@ -635,7 +640,7 @@ export function listCheckpoints(workspaceDir: string): { id: string; createdAt: 
 
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      const stat = fsSync.statSync(path.join(checkpointsDir, entry.name));
+      const stat = fsSync.statSync(confineToDir(checkpointsDir, entry.name));
       checkpoints.push({ id: entry.name, createdAt: stat.birthtime || stat.mtime });
     }
   }
@@ -655,14 +660,15 @@ export function deleteCheckpointsAfter(workspaceDir: string, beforeCheckpointId:
 
   // `all` is newest-first, so the first `idx` entries are newer than beforeCheckpointId
   const toDelete = all.slice(0, idx);
-  const checkpointsDir = path.join(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME);
+  const checkpointsDir = confineToDir(workspaceDir, '.deskspawn', CHECKPOINTS_DIR_NAME);
   for (const cp of toDelete) {
-    const cpDir = path.join(checkpointsDir, cp.id);
     try {
+      assertValidCheckpointId(cp.id);
+      const cpDir = confineToDir(checkpointsDir, cp.id);
       fsSync.rmSync(cpDir, { recursive: true, force: true });
-      console.log(`[checkpoint] Deleted checkpoint ${cp.id}`);
+      console.log('[checkpoint] Deleted checkpoint', { checkpointId: cp.id });
     } catch (e) {
-      console.warn(`[checkpoint] Failed to delete ${cp.id}:`, e);
+      console.warn('[checkpoint] Failed to delete checkpoint', { checkpointId: cp.id }, e);
     }
   }
 }
@@ -675,8 +681,8 @@ function copyProjectFilesSync(srcDir: string, dstDir: string, rootDir: string) {
     // Skip ignored directories (relative to the root)
     if (entry.isDirectory() && IGNORED_DIRS.includes(entry.name)) continue;
 
-    const srcPath = path.join(srcDir, entry.name);
-    const dstPath = path.join(dstDir, entry.name);
+    const srcPath = confineToDir(srcDir, entry.name);
+    const dstPath = confineToDir(dstDir, entry.name);
 
     if (entry.isDirectory()) {
       fsSync.mkdirSync(dstPath, { recursive: true });
@@ -685,7 +691,7 @@ function copyProjectFilesSync(srcDir: string, dstDir: string, rootDir: string) {
       try {
         fsSync.copyFileSync(srcPath, dstPath);
       } catch (e) {
-        console.warn(`[checkpoint] Failed to copy ${srcPath}: ${e}`);
+        console.warn('[checkpoint] Failed to copy file', { srcPath, dstPath }, e);
       }
     }
   }
@@ -695,11 +701,11 @@ function clearProjectFilesSync(workspaceDir: string) {
   const entries = fsSync.readdirSync(workspaceDir, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.isDirectory() && IGNORED_DIRS.includes(entry.name)) continue;
-    const fullPath = path.join(workspaceDir, entry.name);
+    const fullPath = confineToDir(workspaceDir, entry.name);
     try {
       fsSync.rmSync(fullPath, { recursive: true, force: true });
     } catch (e) {
-      console.warn(`[checkpoint] Failed to remove ${fullPath}: ${e}`);
+      console.warn('[checkpoint] Failed to remove file', { fullPath }, e);
     }
   }
 }

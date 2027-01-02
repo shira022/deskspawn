@@ -3,6 +3,21 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+export function assertValidCheckpointId(id: string): void {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    throw new Error('Invalid checkpoint id');
+  }
+}
+
+export function confineToDir(rootDir: string, ...segments: string[]): string {
+  const root = path.resolve(rootDir);
+  const target = path.resolve(root, ...segments);
+  if (target !== root && !target.startsWith(root + path.sep)) {
+    throw new Error('Path escapes root directory');
+  }
+  return target;
+}
+
 export interface DbRestoreImpactTable {
   table: string;
   rowsLost: number;
@@ -170,8 +185,9 @@ console.log(JSON.stringify({
 cur.close();`;
 
 async function defaultReadAppliedMigrationIds(dbPath: string, deps?: CheckpointDbDeps): Promise<string[]> {
-  if (!fs.existsSync(dbPath)) return [];
-  const out = await runBunScript(READ_APPLIED_IDS_SCRIPT, [dbPath], deps);
+  const resolved = confineToDir(path.dirname(dbPath), path.basename(dbPath));
+  if (!fs.existsSync(resolved)) return [];
+  const out = await runBunScript(READ_APPLIED_IDS_SCRIPT, [resolved], deps);
   try {
     const parsed = JSON.parse(out) as unknown;
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
@@ -185,9 +201,11 @@ async function defaultSnapshotDatabase(
   destDbPath: string,
   deps?: CheckpointDbDeps,
 ): Promise<void> {
-  await fsp.mkdir(path.dirname(destDbPath), { recursive: true });
-  await fsp.rm(destDbPath, { force: true });
-  await runBunScript(SNAPSHOT_DB_SCRIPT, [srcDbPath, destDbPath], deps);
+  const src = confineToDir(path.dirname(srcDbPath), path.basename(srcDbPath));
+  const dest = confineToDir(path.dirname(destDbPath), path.basename(destDbPath));
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  await fsp.rm(dest, { force: true });
+  await runBunScript(SNAPSHOT_DB_SCRIPT, [src, dest], deps);
 }
 
 async function defaultComputeRestoreImpact(
@@ -195,7 +213,9 @@ async function defaultComputeRestoreImpact(
   snapshotDbPath: string,
   deps?: CheckpointDbDeps,
 ): Promise<DbRestoreImpact> {
-  const out = await runBunScript(DIFF_DB_SCRIPT, [currentDbPath, snapshotDbPath], deps);
+  const current = confineToDir(path.dirname(currentDbPath), path.basename(currentDbPath));
+  const snapshot = confineToDir(path.dirname(snapshotDbPath), path.basename(snapshotDbPath));
+  const out = await runBunScript(DIFF_DB_SCRIPT, [current, snapshot], deps);
   const parsed = JSON.parse(out) as DbRestoreImpact;
   if (
     !parsed ||
@@ -248,9 +268,9 @@ export function pruneBackups(dir: string, max = 5): void {
   const excess = files.length - Math.max(0, max);
   for (const name of files.slice(0, Math.max(0, excess))) {
     try {
-      fs.unlinkSync(path.join(dir, name));
+      fs.unlinkSync(confineToDir(dir, name));
     } catch (e) {
-      console.warn(`[checkpoint-db] Failed to prune backup ${name}:`, e);
+      console.warn('[checkpoint-db] Failed to prune backup', { name }, e);
     }
   }
 }

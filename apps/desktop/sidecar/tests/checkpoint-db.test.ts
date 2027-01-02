@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  assertValidCheckpointId,
+  confineToDir,
   pruneBackups,
   setCheckpointDbDepsForTests,
   type DbRestoreImpact,
@@ -263,6 +265,32 @@ describe('applyCheckpointDbRestore', () => {
       'Checkpoint DB snapshot not found',
     );
   });
+});
+
+describe('checkpoint id and path validation', () => {
+  const invalidIds = ['', '../outside', 'a/b', '..', 'cp/../escape'];
+
+  it('confineToDir returns a child path and throws for traversal', () => {
+    const dir = tempDir();
+    expect(confineToDir(dir, 'nested', 'app.db')).toBe(path.resolve(dir, 'nested', 'app.db'));
+    expect(() => confineToDir(dir, '../outside')).toThrow('Path escapes root directory');
+  });
+
+  it('assertValidCheckpointId accepts safe ids and rejects unsafe ones', () => {
+    expect(() => assertValidCheckpointId('cp-1_valid')).not.toThrow();
+    for (const id of invalidIds) {
+      expect(() => assertValidCheckpointId(id)).toThrow('Invalid checkpoint id');
+    }
+  });
+
+  for (const id of invalidIds) {
+    it(`rejects invalid checkpoint id ${JSON.stringify(id)} in all checkpoint operations`, async () => {
+      const dir = tempDir();
+      await expect(createCheckpoint(dir, id)).rejects.toThrow('Invalid checkpoint id');
+      await expect(restoreCheckpoint(dir, id)).rejects.toThrow('Invalid checkpoint id');
+      await expect(applyCheckpointDbRestore(dir, id)).rejects.toThrow('Invalid checkpoint id');
+    });
+  }
 });
 
 describe('pruneBackups', () => {
