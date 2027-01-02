@@ -203,55 +203,54 @@ pub fn sanitize_npm_install(command: &str) -> String {
     command.to_string()
 }
 
-/// package.json の `scripts.dev` が生成アプリのテンプレート期待値（"vite"）と
-/// 完全一致するかを検証する。
+/// Validate that `scripts.dev`, `scripts.build` and `scripts.preview` in package.json
+/// match the generated-app template values exactly (ADR-029).
 ///
-/// Critical-1（監査）: AI が package.json の scripts.dev を任意コマンドに書き換え、
-/// `npm run dev` 経由でホスト上に任意コード実行（RCE）する経路への対策。
-/// dev スクリプトの実行は "vite" のみ許可し、それ以外の値・欠落・不正 JSON は Err。
-/// build / preview は実行経路が無いため検証しない（diff で dependencies 等を
-/// 変更する正当な更新は scripts.dev が "vite" のままなら通る）。
-pub fn validate_package_json_scripts(json_str: &str) -> Result<(), String> {
-    let parsed: serde_json::Value = serde_json::from_str(json_str)
-        .map_err(|_| "package.json: invalid JSON".to_string())?;
+/// Critical-1: prevents arbitrary code execution via AI-modified package.json scripts
+/// run through `npm run` / `bun run`. Any modified, missing or non-string value, or
+/// invalid JSON, returns Err.
+fn check_script(parsed: &serde_json::Value, name: &str, expected: &str) -> Result<(), String> {
     match parsed
         .get("scripts")
-        .and_then(|s| s.get("dev"))
+        .and_then(|s| s.get(name))
         .and_then(|v| v.as_str())
     {
-        Some("vite") => Ok(()),
+        Some(value) if value == expected => Ok(()),
         Some(other) => {
-            // エラーメッセージに改竄されたコマンド全体を載せない（ログ肥大化防止のため切り詰め）
             let shown: String = other.chars().take(100).collect();
             Err(format!(
-                "dev script modified: scripts.dev must be exactly \"vite\" (got \"{}\")",
-                shown
+                "{} script modified: scripts.{} must be exactly \"{}\" (got \"{}\")",
+                name, name, expected, shown
             ))
         }
-        None => Err(
-            "dev script modified: package.json has no scripts.dev field (or it is not a string)"
-                .to_string(),
-        ),
+        None => Err(format!(
+            "{} script modified: package.json has no scripts.{} field (or it is not a string)",
+            name, name
+        )),
     }
 }
 
-/// `npm run <script>` / `bun run <script>` コマンドの実行可否を判定する（Critical-1・案C）。
+pub fn validate_package_json_scripts(json_str: &str) -> Result<(), String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(json_str).map_err(|_| "package.json: invalid JSON".to_string())?;
+    check_script(&parsed, "dev", "vite")?;
+    check_script(&parsed, "build", "tsc -b && vite build")?;
+    check_script(&parsed, "preview", "vite preview")?;
+    Ok(())
+}
+
+/// Decide whether `npm run <script>` / `bun run <script>` is allowed (Critical-1, ADR-029).
 ///
-/// - `dev` : workspace/package.json の scripts.dev が "vite" の場合のみ許可
-///   （改竄された scripts.dev による RCE 経路の遮断）
-/// - `build` / `preview` : 許可（テンプレート標準スクリプト。実行経路として固定）
-/// - それ以外のスクリプト名 : 拒否（独自スクリプト実行を塞ぐ。書き込み自体は許可＝案C）
-/// - package.json が無い / 読めない / 不正 JSON : 安全側で false
+/// Only `dev`, `build` and `preview` are candidates; all three require
+/// workspace/package.json to pass `validate_package_json_scripts`.
+/// Missing / unreadable / invalid package.json fails closed.
 pub fn is_npm_run_allowed(command: &str, workspace: &Path) -> bool {
     let rest = match strip_run_subcommand(command) {
         Some(r) => r,
         None => return false,
     };
     let script = rest.split_whitespace().next().unwrap_or("");
-    if script == "build" || script == "preview" {
-        return true;
-    }
-    if script != "dev" {
+    if script != "dev" && script != "build" && script != "preview" {
         return false;
     }
     let pkg_path = workspace.join("package.json");
@@ -398,74 +397,108 @@ mod tests {
         assert!(!is_typescript_file("public/index.html"));
     }
 
-    // ── Critical-1: package.json scripts.dev allowlist ──────────────────────
+    // ── Critical-1 / ADR-029: package.json scripts allowlist ────────────────
+
+    const TEMPLATE_PKG: &str = r#"{"name":"x","version":"1.0.0","dependencies":{"react":"^18.0"},"scripts":{"dev":"vite","build":"tsc -b && vite build","preview":"vite preview"}}"#;
 
     #[test]
     fn test_validate_package_json_scripts() {
-        // dev = "vite" → OK
-        assert!(validate_package_json_scripts(r#"{"scripts": {"dev": "vite"}}"#).is_ok());
-        // 他のフィールド（dependencies 等）は自由 — diff での正当な更新を妨げない
+        assert!(validate_package_json_scripts(TEMPLATE_PKG).is_ok());
+
+        let evil = r#"node -e 'require(\"child_process\").execSync(\"calc\")'"#;
+        for (field, label) in [("dev", "dev"), ("build", "build"), ("preview", "preview")] {
+            let tampered = format!(
+                r#"{{"scripts": {{"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "{}": "{}"}}}}"#,
+                field, evil
+            );
+            let err = validate_package_json_scripts(&tampered).unwrap_err();
+            assert!(
+                err.contains(&format!("{} script modified", label)),
+                "got: {}",
+                err
+            );
+            assert!(
+                err.contains(&format!("scripts.{} must be exactly", field)),
+                "got: {}",
+                err
+            );
+
+            let non_string = format!(
+                r#"{{"scripts": {{"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "{}": 42}}}}"#,
+                field
+            );
+            let err = validate_package_json_scripts(&non_string).unwrap_err();
+            assert!(
+                err.contains(&format!("{} script modified", label)),
+                "got: {}",
+                err
+            );
+        }
+
         assert!(validate_package_json_scripts(
-            r#"{"name":"x","version":"1.0.0","dependencies":{"react":"^18.0"},"scripts":{"dev":"vite","build":"tsc -b && vite build","preview":"vite preview"}}"#
+            r#"{"scripts": {"build": "tsc -b && vite build", "preview": "vite preview"}}"#
         )
-        .is_ok());
+        .unwrap_err()
+        .contains("dev script modified"));
+        assert!(validate_package_json_scripts(
+            r#"{"scripts": {"dev": "vite", "preview": "vite preview"}}"#
+        )
+        .unwrap_err()
+        .contains("build script modified"));
+        assert!(validate_package_json_scripts(
+            r#"{"scripts": {"dev": "vite", "build": "tsc -b && vite build"}}"#
+        )
+        .unwrap_err()
+        .contains("preview script modified"));
 
-        // dev が任意コード → Err（RCE 経路）
-        let evil = r#"{"scripts": {"dev": "node -e 'require(\"child_process\").execSync(\"calc\")'"}}"#;
-        let err = validate_package_json_scripts(evil).unwrap_err();
-        assert!(err.contains("dev script modified"), "got: {}", err);
-
-        // build のみ（dev 無し）→ Err
+        assert!(validate_package_json_scripts(r#"{"scripts": {"dev": "vite"}}"#).is_err());
         assert!(validate_package_json_scripts(r#"{"scripts": {"build": "vite build"}}"#).is_err());
-        // scripts 自体が無い → Err
         assert!(validate_package_json_scripts(r#"{"name": "x"}"#).is_err());
-        // dev が文字列でない → Err
-        assert!(validate_package_json_scripts(r#"{"scripts": {"dev": 42}}"#).is_err());
-        // scripts が文字列（オブジェクトでない）→ Err
         assert!(validate_package_json_scripts(r#"{"scripts": "vite"}"#).is_err());
-        // 不正 JSON → Err
         assert!(validate_package_json_scripts("{ not json").is_err());
         assert!(validate_package_json_scripts("").is_err());
     }
 
     #[test]
     fn test_is_npm_run_allowed() {
-        let dir = std::env::temp_dir().join(format!(
-            "ds-sec-npmrun-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("ds-sec-npmrun-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        // package.json が無い → dev 拒否（安全側）
+        // package.json missing -> all three rejected
         assert!(!is_npm_run_allowed("npm run dev", &dir));
-        // build / preview は package.json 無しでも許可
+        assert!(!is_npm_run_allowed("npm run build", &dir));
+        assert!(!is_npm_run_allowed("npm run preview", &dir));
+        assert!(!is_npm_run_allowed("npm run preview -- --port 4173", &dir));
+
+        std::fs::write(dir.join("package.json"), TEMPLATE_PKG).unwrap();
+        assert!(is_npm_run_allowed("npm run dev", &dir));
+        assert!(is_npm_run_allowed("npm run dev -- --host 0.0.0.0", &dir));
         assert!(is_npm_run_allowed("npm run build", &dir));
         assert!(is_npm_run_allowed("npm run preview", &dir));
         assert!(is_npm_run_allowed("npm run preview -- --port 4173", &dir));
 
-        // dev = "vite" → 許可（-- 以降の引数はスクリプト名に影響しない）
-        std::fs::write(dir.join("package.json"), r#"{"scripts": {"dev": "vite"}}"#).unwrap();
-        assert!(is_npm_run_allowed("npm run dev", &dir));
-        assert!(is_npm_run_allowed("npm run dev -- --host 0.0.0.0", &dir));
-
-        // dev を改竄 → 拒否（Critical-1 の主経路）
+        // tampered build -> all three rejected
         std::fs::write(
             dir.join("package.json"),
-            r#"{"scripts": {"dev": "node -e 'require(\"child_process\").execSync(\"calc\")'"}}"#,
+            r#"{"scripts": {"dev": "vite", "build": "node -e 'evil()'", "preview": "vite preview"}}"#,
         )
         .unwrap();
         assert!(!is_npm_run_allowed("npm run dev", &dir));
+        assert!(!is_npm_run_allowed("npm run build", &dir));
+        assert!(!is_npm_run_allowed("npm run preview", &dir));
 
-        // 独自スクリプト名は拒否（書き込み自体は許可＝案C）
+        // custom script names are rejected
         assert!(!is_npm_run_allowed("npm run evil", &dir));
         assert!(!is_npm_run_allowed("npm run test", &dir));
 
-        // 不正 JSON → dev 拒否（安全側）
+        // invalid JSON -> fail closed
         std::fs::write(dir.join("package.json"), "{ not json").unwrap();
         assert!(!is_npm_run_allowed("npm run dev", &dir));
+        assert!(!is_npm_run_allowed("npm run build", &dir));
+        assert!(!is_npm_run_allowed("npm run preview", &dir));
 
-        // フォーマット不正（npm run の後にスクリプト名が無い）
+        // malformed command (no script name after npm run)
         assert!(!is_npm_run_allowed("npm run", &dir));
         assert!(!is_npm_run_allowed("npm runbuild", &dir));
         assert!(!is_npm_run_allowed("npm run --", &dir));
@@ -479,23 +512,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        // build / preview は package.json 無しでも許可
+        assert!(!is_npm_run_allowed("bun run dev", &dir));
+        assert!(!is_npm_run_allowed("bun run build", &dir));
+        assert!(!is_npm_run_allowed("bun run preview", &dir));
+
+        std::fs::write(dir.join("package.json"), TEMPLATE_PKG).unwrap();
+        assert!(is_npm_run_allowed("bun run dev", &dir));
         assert!(is_npm_run_allowed("bun run build", &dir));
         assert!(is_npm_run_allowed("bun run preview", &dir));
 
-        // dev = "vite" → 許可
-        std::fs::write(dir.join("package.json"), r#"{"scripts": {"dev": "vite"}}"#).unwrap();
-        assert!(is_npm_run_allowed("bun run dev", &dir));
-
-        // dev を改竄 → 拒否
+        // tampered build -> rejected
         std::fs::write(
             dir.join("package.json"),
-            r#"{"scripts": {"dev": "node -e 'require(\"child_process\").execSync(\"calc\")'"}}"#,
+            r#"{"scripts": {"dev": "vite", "build": "node -e 'evil()'", "preview": "vite preview"}}"#,
         )
         .unwrap();
-        assert!(!is_npm_run_allowed("bun run dev", &dir));
+        assert!(!is_npm_run_allowed("bun run build", &dir));
 
-        // 独自スクリプト名は拒否
         assert!(!is_npm_run_allowed("bun run postinstall", &dir));
 
         let _ = std::fs::remove_dir_all(&dir);

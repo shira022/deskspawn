@@ -465,10 +465,31 @@ export async function fetchLocalModels(
 }
 
 /**
- * package.json の scripts.dev が "vite" と完全一致する場合のみ許可する
- * （Critical-1 実行時ブロック: AI が scripts.dev を任意コードに書き換えても
- * `bun run dev` で実行させない）。エラーにスクリプト内容・絶対パスは含めない。
+ * Allow execution only when scripts.dev, scripts.build and scripts.preview in
+ * package.json match the generated-app template values exactly (ADR-029).
+ * Errors never include script contents or absolute paths.
  */
+function checkTemplateScript(
+  scripts: unknown,
+  name: 'dev' | 'build' | 'preview',
+  expected: string,
+): { ok: boolean; error?: string } {
+  const value =
+    scripts && typeof scripts === 'object'
+      ? (scripts as Record<string, unknown>)[name]
+      : undefined;
+  if (typeof value !== 'string') {
+    return { ok: false, error: `${name}スクリプトが定義されていません` };
+  }
+  if (value !== expected) {
+    return {
+      ok: false,
+      error: `${name}スクリプトが変更されています。${expected} のみ実行できます`,
+    };
+  }
+  return { ok: true };
+}
+
 function validateDevScript(dir: string): { ok: boolean; error?: string } {
   // 深層防御: 呼び出し元は previewDir()/getWorkspaceDir()（検証済み）のみだが、
   // 万一の経路追加に備えて dir が PROJECTS_DIR 配下であることを保険として確認する。
@@ -493,12 +514,13 @@ function validateDevScript(dir: string): { ok: boolean; error?: string } {
     return { ok: false, error: 'package.json が壊れています' };
   }
   const scripts = (pkg && typeof pkg === 'object' ? (pkg as { scripts?: unknown }).scripts : undefined);
-  const dev = scripts && typeof scripts === 'object' ? (scripts as { dev?: unknown }).dev : undefined;
-  if (typeof dev !== 'string') {
-    return { ok: false, error: 'devスクリプトが定義されていません' };
-  }
-  if (dev !== 'vite') {
-    return { ok: false, error: 'devスクリプトが変更されています。vite のみ実行できます' };
+  for (const [name, expected] of [
+    ['dev', 'vite'],
+    ['build', 'tsc -b && vite build'],
+    ['preview', 'vite preview'],
+  ] as const) {
+    const check = checkTemplateScript(scripts, name, expected);
+    if (!check.ok) return check;
   }
   return { ok: true };
 }
