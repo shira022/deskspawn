@@ -471,7 +471,7 @@ export async function applyCheckpointDataRestore(
   return checkpointApi<CheckpointRestoreResponse>("/api/checkpoints/restore", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ appId, checkpointId, restoreDb: true }),
+    body: JSON.stringify({ appId, checkpointId, restoreDb: true, restoreCode: false }),
   });
 }
 

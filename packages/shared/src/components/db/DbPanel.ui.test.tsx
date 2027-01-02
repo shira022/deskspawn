@@ -17,10 +17,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../lib/db-viewer", () => mocks);
 vi.mock("../../lib/db-safety", () => mocks);
 
-const mockStore = { currentAppId: "app-1" as string | null };
+const mockStore = {
+  currentAppId: "app-1" as string | null,
+  triggerReload: vi.fn(),
+};
 vi.mock("../../store/useAppStore", () => ({
-  useAppStore: (selector: (state: typeof mockStore) => unknown) =>
-    selector(mockStore),
+  useAppStore: Object.assign(
+    (selector: (state: typeof mockStore) => unknown) => selector(mockStore),
+    { getState: () => mockStore },
+  ),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -60,6 +65,7 @@ vi.mock("react-i18next", () => ({
         "db.backups.confirm": "Replace the current data with this backup?",
         "db.backups.restored": "Backup restored.",
         "db.backups.failed": "Restore failed.",
+        "db.backups.loadFailed": "Failed to load backups.",
         "common.cancel": "Cancel",
       };
       let text = translations[key] ?? key;
@@ -131,9 +137,10 @@ beforeEach(() => {
 });
 
 async function renderLoadedPanel() {
-  render(<DbPanel />);
+  const rendered = render(<DbPanel />);
   await waitFor(() => expect(mocks.getAppDbSchema).toHaveBeenCalledWith("app-1"));
   await screen.findByTestId("db-er-diagram");
+  return rendered;
 }
 
 async function openDataView() {
@@ -278,6 +285,21 @@ describe("DbPanel", () => {
     );
     expect(mocks.listDbBackups).toHaveBeenCalledTimes(2);
     expect(mocks.getAppDbSchema).toHaveBeenCalledTimes(2);
+    expect(mockStore.triggerReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads selected table rows after a successful restore", async () => {
+    await renderLoadedPanel();
+    await openDataView();
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    await screen.findByTestId("db-backup-item");
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(mocks.restoreDbBackup).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mocks.getAppDbRows).toHaveBeenCalledTimes(2),
+    );
+    expect(mockStore.triggerReload).toHaveBeenCalledTimes(1);
   });
 
   it("shows the empty state when no backups exist", async () => {
@@ -285,5 +307,53 @@ describe("DbPanel", () => {
     await renderLoadedPanel();
     fireEvent.click(screen.getByTestId("db-backups-toggle"));
     expect(await screen.findByText("No backups yet")).toBeInTheDocument();
+  });
+
+  it("clears the listed backups when currentAppId changes and reloads if open", async () => {
+    const { rerender } = await renderLoadedPanel();
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    expect(await screen.findByTestId("db-backup-item")).toBeInTheDocument();
+
+    mocks.listDbBackups.mockResolvedValueOnce([
+      {
+        fileName: "backup-app2.db",
+        sizeBytes: 1024,
+        modifiedAt: "2026-02-01T00:00:00Z",
+      },
+    ]);
+    mockStore.currentAppId = "app-2";
+    rerender(<DbPanel />);
+
+    await waitFor(() => expect(mocks.listDbBackups).toHaveBeenCalledWith("app-2"));
+    expect(await screen.findByTestId("db-backup-item")).toHaveTextContent("backup-app2.db");
+    expect(screen.queryByText("backup-2026-01-01T00-00-00Z.db")).not.toBeInTheDocument();
+  });
+
+  it("shows localized messages for backup load and restore failures", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.listDbBackups.mockRejectedValueOnce(new Error("raw load error"));
+    await renderLoadedPanel();
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    expect(await screen.findByText("Failed to load backups.")).toBeInTheDocument();
+    expect(screen.queryByText(/raw load error/)).not.toBeInTheDocument();
+
+    mocks.listDbBackups.mockResolvedValue([
+      {
+        fileName: "backup-2026-01-01T00-00-00Z.db",
+        sizeBytes: 2048,
+        modifiedAt: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    await screen.findByTestId("db-backup-item");
+    mocks.restoreDbBackup.mockRejectedValueOnce(new Error("raw restore error"));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(await screen.findByTestId("db-backups-status")).toHaveTextContent(
+      "Restore failed.",
+    );
+    expect(screen.queryByText(/raw restore error/)).not.toBeInTheDocument();
+    warn.mockRestore();
   });
 });

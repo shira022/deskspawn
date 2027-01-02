@@ -6,7 +6,7 @@
  * the backend owner check; a `read_only` error surfaces a notice.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -96,11 +96,12 @@ export function DbPanel() {
     try {
       setBackups(await listDbBackups(appId));
     } catch (error) {
-      setBackupsError(String(error));
+      console.warn("[db] Failed to load backups:", error);
+      setBackupsError(t("db.backups.loadFailed"));
     } finally {
       setBackupsLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const loadSchema = useCallback(async (appId: string) => {
     setSchemaLoading(true);
@@ -133,6 +134,17 @@ export function DbPanel() {
     if (!currentAppId) return;
     void loadSchema(currentAppId);
   }, [currentAppId, loadSchema]);
+
+  const backupsAppIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (backupsAppIdRef.current === currentAppId) return;
+    backupsAppIdRef.current = currentAppId;
+    setBackups([]);
+    setBackupsError(null);
+    setBackupStatus(null);
+    setConfirmBackup(null);
+    if (backupsOpen && currentAppId) void loadBackups(currentAppId);
+  }, [currentAppId, backupsOpen, loadBackups]);
 
   const selected: DbTable | undefined = schema?.tables.find(
     (table) => table.name === selectedTable,
@@ -230,12 +242,10 @@ export function DbPanel() {
   }, [currentAppId, sqlText, selectedTable, offset, schema, loadRows, loadSchema]);
 
   const toggleBackups = useCallback(() => {
-    setBackupsOpen((current) => {
-      const next = !current;
-      if (next && currentAppId) void loadBackups(currentAppId);
-      return next;
-    });
-  }, [currentAppId, loadBackups]);
+    const next = !backupsOpen;
+    setBackupsOpen(next);
+    if (next && currentAppId) void loadBackups(currentAppId);
+  }, [backupsOpen, currentAppId, loadBackups]);
 
   const handleRestoreBackup = useCallback(
     async (fileName: string) => {
@@ -245,16 +255,21 @@ export function DbPanel() {
       try {
         await restoreDbBackup(currentAppId, fileName);
         setBackupStatus(t("db.backups.restored"));
-      } catch {
+        useAppStore.getState().triggerReload();
+        await loadBackups(currentAppId);
+        if (selectedTable) {
+          await loadRows(currentAppId, selectedTable, PAGE_SIZE, offset);
+        }
+        await loadSchema(currentAppId);
+      } catch (error) {
+        console.warn("[db] Failed to restore DB backup:", error);
         setBackupStatus(t("db.backups.failed"));
       } finally {
         setConfirmBackup(null);
         setRestoringBackup(false);
-        await loadBackups(currentAppId);
-        await loadSchema(currentAppId);
       }
     },
-    [currentAppId, loadBackups, loadSchema, t],
+    [currentAppId, loadBackups, loadRows, loadSchema, offset, selectedTable, t],
   );
 
   if (!currentAppId) {

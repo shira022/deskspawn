@@ -3,12 +3,24 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MigrationApprovalDialog } from "./MigrationApprovalDialog";
 import type { PendingMigrationSummary } from "../../lib/db-safety";
 
-const mocks = vi.hoisted(() => ({
-  approvePendingMigrations: vi.fn(),
-  rejectPendingMigrations: vi.fn(),
-  setPendingMigrationApproval: vi.fn(),
-  triggerReload: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  class MigrationApprovalChangedError extends Error {
+    constructor(
+      message: string,
+      readonly pendingMigrations: PendingMigrationSummary,
+    ) {
+      super(message);
+      this.name = "MigrationApprovalChangedError";
+    }
+  }
+  return {
+    approvePendingMigrations: vi.fn(),
+    rejectPendingMigrations: vi.fn(),
+    setPendingMigrationApproval: vi.fn(),
+    triggerReload: vi.fn(),
+    MigrationApprovalChangedError,
+  };
+});
 
 vi.mock("../../lib/db-safety", () => mocks);
 
@@ -33,13 +45,20 @@ vi.mock("react-i18next", () => ({
         "db.migrationApproval.hideSql": "Hide SQL",
         "db.migrationApproval.apply": "Apply changes",
         "db.migrationApproval.reject": "Don't apply",
+        "db.migrationApproval.changed": "The proposed changes were updated.",
         "db.migrationApproval.change.addColumn": "Add column {{column}} to {{table}}",
+        "db.migrationApproval.change.addRequiredColumn": "Add required column {{column}} to {{table}}",
         "db.migrationApproval.change.deleteRowsWhere": "Delete {{count}} rows from {{table}}",
+        "db.migrationApproval.change.deleteRowsWhereNoCount": "Delete some rows from {{table}}",
         "db.migrationApproval.change.deleteRowsAll": "Delete every row in {{table}}",
         "db.migrationApproval.change.updateRowsWhere": "Change {{count}} rows in {{table}}",
+        "db.migrationApproval.change.updateRowsWhereNoCount": "Change some rows in {{table}}",
         "db.migrationApproval.change.updateRowsAll": "Overwrite every row in {{table}}",
         "db.migrationApproval.change.inspectFailed": "Could not check changes",
       };
+      if (key.endsWith("NoCount") && options && "count" in options) {
+        return "UNEXPECTED_COUNT";
+      }
       let text = translations[key] ?? key;
       if (options) {
         for (const [name, value] of Object.entries(options)) {
@@ -103,6 +122,9 @@ const approval: NonNullable<typeof mockStore.pendingMigrationApproval> = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockStore.pendingMigrationApproval = approval;
+  mocks.setPendingMigrationApproval.mockImplementation((next) => {
+    mockStore.pendingMigrationApproval = next;
+  });
   mocks.approvePendingMigrations.mockResolvedValue(undefined);
   mocks.rejectPendingMigrations.mockResolvedValue(undefined);
 });
@@ -167,5 +189,142 @@ describe("MigrationApprovalDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Server refused");
     expect(mocks.setPendingMigrationApproval).not.toHaveBeenCalled();
+  });
+
+  it("uses addRequiredColumn for destructive add_column", () => {
+    mockStore.pendingMigrationApproval = {
+      appId: "app-1",
+      summary: {
+        databaseExists: true,
+        destructive: true,
+        pending: [
+          {
+            id: "0001_required",
+            sql: "ALTER TABLE users ADD COLUMN email TEXT NOT NULL;",
+            destructive: true,
+            changes: [
+              {
+                kind: "add_column",
+                destructive: true,
+                summaryKey: "db.migrationApproval.change.addRequiredColumn",
+                params: { table: "users", column: "email" },
+                sql: "ALTER TABLE users ADD COLUMN email TEXT NOT NULL;",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    render(<MigrationApprovalDialog />);
+    expect(screen.getByText("Add required column email to users")).toBeInTheDocument();
+  });
+
+  it("uses NoCount wording without count when rowsAffected is null", () => {
+    mockStore.pendingMigrationApproval = {
+      appId: "app-1",
+      summary: {
+        databaseExists: true,
+        destructive: true,
+        pending: [
+          {
+            id: "0001_nocount",
+            sql: "DELETE FROM users WHERE inactive = 1; UPDATE posts SET archived = 1 WHERE old = 1;",
+            destructive: true,
+            changes: [
+              {
+                kind: "delete_rows",
+                hasWhere: true,
+                destructive: true,
+                summaryKey: "db.migrationApproval.change.deleteRowsWhere",
+                params: { table: "users" },
+                rowsAffected: null,
+                sql: "DELETE FROM users WHERE inactive = 1;",
+              },
+              {
+                kind: "update_rows",
+                hasWhere: true,
+                destructive: true,
+                summaryKey: "db.migrationApproval.change.updateRowsWhere",
+                params: { table: "posts" },
+                rowsAffected: null,
+                sql: "UPDATE posts SET archived = 1 WHERE old = 1;",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    render(<MigrationApprovalDialog />);
+    expect(screen.getByText("Delete some rows from users")).toBeInTheDocument();
+    expect(screen.getByText("Change some rows in posts")).toBeInTheDocument();
+    expect(screen.queryByText("UNEXPECTED_COUNT")).not.toBeInTheDocument();
+  });
+
+  it("refreshes the summary and shows changed notice on 409 MigrationApprovalChangedError", async () => {
+    const updated: PendingMigrationSummary = {
+      databaseExists: true,
+      destructive: true,
+      pending: [
+        {
+          id: "0002_new",
+          sql: "DROP TABLE old_items;",
+          destructive: true,
+          changes: [
+            {
+              kind: "drop_table",
+              destructive: true,
+              summaryKey: "db.migrationApproval.change.dropTable",
+              params: { table: "old_items" },
+              sql: "DROP TABLE old_items;",
+            },
+          ],
+        },
+      ],
+    };
+    mocks.approvePendingMigrations.mockRejectedValueOnce(
+      new mocks.MigrationApprovalChangedError("pending migrations changed", updated),
+    );
+    const { rerender } = render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Show SQL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The proposed changes were updated.",
+    );
+    expect(mocks.setPendingMigrationApproval).toHaveBeenCalledWith({
+      appId: "app-1",
+      summary: updated,
+    });
+    expect(screen.queryByText(/ALTER TABLE users/)).not.toBeInTheDocument();
+    mockStore.pendingMigrationApproval = { appId: "app-1", summary: updated };
+    rerender(<MigrationApprovalDialog />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The proposed changes were updated.",
+    );
+  });
+
+  it("resets local error and SQL disclosure when a new approval arrives", async () => {
+    mocks.approvePendingMigrations.mockRejectedValueOnce(new Error("Server refused"));
+    const { rerender } = render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Show SQL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Server refused");
+
+    mockStore.pendingMigrationApproval = {
+      ...approval,
+      summary: {
+        ...approval.summary,
+        pending: [
+          {
+            ...approval.summary.pending[0],
+            id: "0003_another",
+            sql: "ALTER TABLE users ADD COLUMN phone TEXT;",
+          },
+        ],
+      },
+    };
+    rerender(<MigrationApprovalDialog />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/ALTER TABLE users/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show SQL" })).toBeInTheDocument();
   });
 });

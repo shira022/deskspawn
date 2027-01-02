@@ -9,6 +9,7 @@ import {
   dbSafetyAvailable,
   getPendingMigrations,
   approvePendingMigrations,
+  MigrationApprovalChangedError,
   rejectPendingMigrations,
   listDbBackups,
   restoreDbBackup,
@@ -112,6 +113,28 @@ describe("db-safety", () => {
     await expect(approvePendingMigrations("app-1", ["001_init"])).rejects.toThrow(
       "pending migrations changed",
     );
+  });
+
+  it("approvePendingMigrations throws MigrationApprovalChangedError on 409 with pendingMigrations", async () => {
+    const updated: PendingMigrationSummary = {
+      ...summary,
+      pending: [
+        {
+          ...summary.pending[0],
+          id: "002_new",
+          sql: "DROP TABLE second_items;",
+        },
+      ],
+    };
+    vi.mocked(sidecarFetch).mockResolvedValueOnce(
+      jsonResponse(409, { error: "pending migrations changed", pendingMigrations: updated }),
+    );
+
+    const err = await approvePendingMigrations("app-1", ["001_init"]).catch((e) => e);
+    expect(err).toBeInstanceOf(MigrationApprovalChangedError);
+    expect(err.name).toBe("MigrationApprovalChangedError");
+    expect(err.message).toBe("pending migrations changed");
+    expect(err.pendingMigrations).toEqual(updated);
   });
 
   it("rejectPendingMigrations posts { appId }", async () => {

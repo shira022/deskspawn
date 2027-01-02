@@ -1,25 +1,60 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
-import { approvePendingMigrations, rejectPendingMigrations } from "../../lib/db-safety";
-import type { MigrationChange } from "../../lib/db-safety";
+import {
+  approvePendingMigrations,
+  MigrationApprovalChangedError,
+  rejectPendingMigrations,
+} from "../../lib/db-safety";
+import type { MigrationChange, PendingMigrationSummary } from "../../lib/db-safety";
 
-function changeSummaryKey(change: MigrationChange): string {
+interface Approval {
+  appId: string;
+  summary: PendingMigrationSummary;
+}
+
+function approvalIdentity(approval: Approval): string {
+  return [
+    approval.appId,
+    approval.summary.pending.map((p) => p.id).join(","),
+    approval.summary.pending.map((p) => p.sql.length).join(","),
+  ].join("|");
+}
+
+function changeSummary(change: MigrationChange): {
+  key: string;
+  params: Record<string, string | number>;
+} {
+  const params = { ...(change.params ?? {}) };
   if (change.summaryKey === "db.migrationApproval.change.inspectFailed") {
-    return change.summaryKey;
+    return { key: change.summaryKey, params };
   }
-  if (change.kind === "delete_rows") {
-    return change.hasWhere
-      ? "db.migrationApproval.change.deleteRowsWhere"
-      : "db.migrationApproval.change.deleteRowsAll";
+  if (change.kind === "add_column" && change.destructive) {
+    return { key: "db.migrationApproval.change.addRequiredColumn", params };
   }
-  if (change.kind === "update_rows") {
-    return change.hasWhere
-      ? "db.migrationApproval.change.updateRowsWhere"
-      : "db.migrationApproval.change.updateRowsAll";
+  if (change.kind === "delete_rows" || change.kind === "update_rows") {
+    if (!change.hasWhere) {
+      return {
+        key:
+          change.kind === "delete_rows"
+            ? "db.migrationApproval.change.deleteRowsAll"
+            : "db.migrationApproval.change.updateRowsAll",
+        params,
+      };
+    }
+    if (typeof change.rowsAffected !== "number") {
+      return {
+        key:
+          change.kind === "delete_rows"
+            ? "db.migrationApproval.change.deleteRowsWhereNoCount"
+            : "db.migrationApproval.change.updateRowsWhereNoCount",
+        params,
+      };
+    }
+    return { key: change.summaryKey, params: { ...params, count: change.rowsAffected } };
   }
-  return change.summaryKey;
+  return { key: change.summaryKey, params };
 }
 
 export function MigrationApprovalDialog() {
@@ -32,11 +67,29 @@ export function MigrationApprovalDialog() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const identity = approval ? approvalIdentity(approval) : "";
+  const busyRef = useRef(false);
+  const preservedIdentityRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (busyRef.current) return;
+    if (preservedIdentityRef.current !== null) {
+      if (identity === preservedIdentityRef.current) {
+        preservedIdentityRef.current = null;
+      }
+      return;
+    }
+    setError(null);
+    setShowSql(false);
+    setBusy(false);
+  }, [identity]);
+
   if (!approval) return null;
 
   const { appId, summary } = approval;
 
   const handleApply = async () => {
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -47,13 +100,25 @@ export function MigrationApprovalDialog() {
       setPendingMigrationApproval(null);
       triggerReload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof MigrationApprovalChangedError) {
+        preservedIdentityRef.current = approvalIdentity({
+          appId,
+          summary: e.pendingMigrations,
+        });
+        setPendingMigrationApproval({ appId, summary: e.pendingMigrations });
+        setShowSql(false);
+        setError(t("db.migrationApproval.changed"));
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const handleReject = async () => {
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -62,6 +127,7 @@ export function MigrationApprovalDialog() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -92,11 +158,8 @@ export function MigrationApprovalDialog() {
             <div key={migration.id} className="rounded border bg-background p-3">
               <ul className="space-y-1.5 text-xs">
                 {migration.changes.map((change, index) => {
-                  const key = changeSummaryKey(change);
-                  const line = t(key, {
-                    ...(change.params ?? {}),
-                    count: change.rowsAffected ?? "?",
-                  });
+                  const { key, params } = changeSummary(change);
+                  const line = t(key, params);
                   return (
                     <li
                       key={`${migration.id}-${index}`}

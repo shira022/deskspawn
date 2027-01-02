@@ -31,6 +31,16 @@ export interface PendingMigrationSummary {
   pending: PendingMigration[];
 }
 
+export class MigrationApprovalChangedError extends Error {
+  constructor(
+    message: string,
+    readonly pendingMigrations: PendingMigrationSummary,
+  ) {
+    super(message);
+    this.name = "MigrationApprovalChangedError";
+  }
+}
+
 export interface DbBackupInfo {
   fileName: string;
   sizeBytes: number;
@@ -67,13 +77,16 @@ export function dbSafetyAvailable(): boolean {
   return isDesktopEnv();
 }
 
-async function errorMessage(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => null);
+function responseErrorMessage(body: unknown, fallback: string): string {
   if (body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string") {
     const error = (body as { error: string }).error;
     if (error) return error;
   }
   return fallback;
+}
+
+async function errorMessage(res: Response, fallback: string): Promise<string> {
+  return responseErrorMessage(await res.json().catch(() => null), fallback);
 }
 
 export async function getPendingMigrations(appId: string): Promise<PendingMigrationSummary | null> {
@@ -96,7 +109,24 @@ export async function approvePendingMigrations(appId: string, ids: string[]): Pr
     body: JSON.stringify({ appId, ids }),
   });
   if (!res.ok) {
-    throw new Error(await errorMessage(res, `Failed to approve pending migrations (${res.status})`));
+    const body = await res.json().catch(() => null);
+    const message = responseErrorMessage(
+      body,
+      `Failed to approve pending migrations (${res.status})`,
+    );
+    if (
+      res.status === 409 &&
+      body &&
+      typeof body === "object" &&
+      (body as { pendingMigrations?: unknown }).pendingMigrations &&
+      typeof (body as { pendingMigrations: unknown }).pendingMigrations === "object"
+    ) {
+      throw new MigrationApprovalChangedError(
+        message,
+        (body as { pendingMigrations: PendingMigrationSummary }).pendingMigrations,
+      );
+    }
+    throw new Error(message);
   }
 }
 

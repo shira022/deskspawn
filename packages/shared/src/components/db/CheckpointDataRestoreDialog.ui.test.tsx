@@ -15,7 +15,9 @@ vi.mock("react-i18next", () => ({
         "checkpoint.dbDiverged.droppedTable": "Table {{table}} ({{count}} rows) will be removed",
         "checkpoint.dbDiverged.countOnly": "Approximate counts for {{table}}",
         "checkpoint.dbDiverged.backupNote": "A backup is saved automatically.",
+        "checkpoint.dbDiverged.noSnapshotTitle": "Only the app code will be restored",
         "checkpoint.dbDiverged.noSnapshot": "No saved copy of the data exists.",
+        "checkpoint.dbDiverged.continue": "Continue",
         "checkpoint.dbDiverged.restoreData": "Restore data too",
         "checkpoint.dbDiverged.keepData": "Keep current data",
         "checkpoint.dbDiverged.keepWarning": "The older app design may show errors.",
@@ -74,17 +76,39 @@ describe("CheckpointDataRestoreDialog", () => {
     expect(onKeep).toHaveBeenCalledTimes(1);
   });
 
-  it("hides the restore button and shows noSnapshot when no snapshot exists", () => {
+  it("shows the informational title and only the Continue button when no snapshot exists", () => {
+    const onRestore = vi.fn();
+    const onKeep = vi.fn();
     render(
       <CheckpointDataRestoreDialog
-        result={{ ...diverged, snapshotAvailable: false, impact: null }}
+        result={{ ...diverged, snapshotAvailable: false }}
+        onRestore={onRestore}
+        onKeep={onKeep}
+      />,
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("Only the app code will be restored");
+    expect(screen.getByText("No saved copy of the data exists.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    const continueButton = screen.getByRole("button", { name: "Continue" });
+    fireEvent.click(continueButton);
+    expect(onKeep).toHaveBeenCalledTimes(1);
+    expect(onRestore).not.toHaveBeenCalled();
+    expect(screen.queryByText("A backup is saved automatically.")).not.toBeInTheDocument();
+    expect(screen.queryByText("The older app design may show errors.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/rows added since/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restore data too" })).not.toBeInTheDocument();
+  });
+
+  it("disables the Continue button while busy when no snapshot exists", () => {
+    render(
+      <CheckpointDataRestoreDialog
+        result={{ ...diverged, snapshotAvailable: false }}
+        busy
         onRestore={vi.fn()}
         onKeep={vi.fn()}
       />,
     );
-    expect(screen.getByText("No saved copy of the data exists.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Restore data too" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Keep current data" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
   it("shows backupNote but no counts when impact is null", () => {

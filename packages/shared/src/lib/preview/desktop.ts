@@ -177,11 +177,22 @@ export class DesktopPreviewManager {
           }
           throw err;
         }
-        if (data && data.needsApproval === true && data.pendingMigrations) {
+        if (
+          data &&
+          data.needsApproval === true &&
+          data.pendingMigrations &&
+          useAppStore.getState().currentAppId === appId
+        ) {
           useAppStore.getState().setPendingMigrationApproval({
             appId,
             summary: data.pendingMigrations as PendingMigrationSummary,
           });
+        } else if (
+          data &&
+          data.needsApproval !== true &&
+          useAppStore.getState().pendingMigrationApproval?.appId === appId
+        ) {
+          useAppStore.getState().setPendingMigrationApproval(null);
         }
         this._url = data.url;
         this.setState({ url: data.url, status: "ready", error: null });
@@ -252,7 +263,12 @@ export class DesktopPreviewManager {
         this.addLog("Preview sync ignored (not the active preview)");
         return;
       }
-      if (data && data.needsApproval === true && data.pendingMigrations) {
+      if (
+        data &&
+        data.needsApproval === true &&
+        data.pendingMigrations &&
+        useAppStore.getState().currentAppId === appId
+      ) {
         useAppStore.getState().setPendingMigrationApproval({
           appId,
           summary: data.pendingMigrations as PendingMigrationSummary,
