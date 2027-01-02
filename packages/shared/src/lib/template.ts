@@ -298,7 +298,7 @@ export default {
 };
 `;
 const DB_TS = `import { Database } from "bun:sqlite";
-import { mkdirSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync } from "fs";
 import path from "path";
 
 // DATABASE_URL is read lazily inside openDb() so tests can set ":memory:"
@@ -323,7 +323,97 @@ export const MIGRATIONS: { id: string; sql: string }[] = [
   },
 ];
 
-export function migrate(db: Database, migrations = MIGRATIONS): void {
+function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = "";
+  let i = 0;
+  const n = sql.length;
+  let triggerDepth = 0;
+  let caseDepth = 0;
+  while (i < n) {
+    const ch = sql[i];
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\\n") i++;
+      current += " ";
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
+      i = Math.min(n, i + 2);
+      current += " ";
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "\`") {
+      const quote = ch;
+      current += ch;
+      i++;
+      while (i < n) {
+        const c = sql[i];
+        current += c;
+        i++;
+        if (c === quote) {
+          if (i < n && sql[i] === quote) {
+            current += sql[i++];
+            continue;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === "[") {
+      current += ch;
+      i++;
+      while (i < n && sql[i] !== "]") {
+        current += sql[i++];
+      }
+      if (i < n) current += sql[i++];
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let word = "";
+      while (i < n && /[A-Za-z0-9_$]/.test(sql[i])) {
+        word += sql[i++];
+      }
+      const upper = word.toUpperCase();
+      if (triggerDepth > 0) {
+        if (upper === "CASE") caseDepth++;
+        else if (upper === "END") {
+          if (caseDepth > 0) caseDepth--;
+          else triggerDepth--;
+        } else if (upper === "BEGIN") triggerDepth++;
+      } else if (
+        upper === "BEGIN" &&
+        /^CREATE\\s+(?:TEMP\\s+|TEMPORARY\\s+)?TRIGGER\\b/i.test(current.trim())
+      ) {
+        triggerDepth = 1;
+        caseDepth = 0;
+      }
+      current += word;
+      continue;
+    }
+    if (ch === ";" && triggerDepth === 0) {
+      const trimmed = current.trim();
+      if (trimmed) statements.push(trimmed);
+      current = "";
+      i++;
+      continue;
+    }
+    current += ch;
+    i++;
+  }
+  const trimmed = current.trim();
+  if (trimmed) statements.push(trimmed);
+  return statements;
+}
+
+export function migrate(
+  db: Database,
+  migrations = MIGRATIONS,
+  dbPath?: string,
+): void {
   db.query(
     "CREATE TABLE IF NOT EXISTS _migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
   ).run();
@@ -333,12 +423,44 @@ export function migrate(db: Database, migrations = MIGRATIONS): void {
   const pending = migrations.filter((migration) => !applied.has(migration.id));
   if (pending.length === 0) return;
 
+  if (dbPath && applied.size > 0 && existsSync(dbPath)) {
+    const backupDir = path.resolve(path.dirname(dbPath), "..", ".deskspawn", "db-backups");
+    const safeId = pending[0].id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40);
+    try {
+      mkdirSync(backupDir, { recursive: true });
+      let stampMs = Date.now();
+      let backupPath = path.join(
+        backupDir,
+        \`\${new Date(stampMs).toISOString().replace(/[:.]/g, "-")}-\${safeId}.db\`,
+      );
+      while (existsSync(backupPath)) {
+        stampMs += 1;
+        backupPath = path.join(
+          backupDir,
+          \`\${new Date(stampMs).toISOString().replace(/[:.]/g, "-")}-\${safeId}.db\`,
+        );
+      }
+      db.query("VACUUM INTO ?").run(backupPath);
+    } catch {
+      console.warn("database backup failed");
+      throw new Error("database backup failed; migration aborted");
+    }
+    try {
+      const maxBackups = 5;
+      const files = readdirSync(backupDir)
+        .filter((name) => name.endsWith(".db"))
+        .sort();
+      for (const name of files.slice(0, Math.max(0, files.length - maxBackups))) {
+        unlinkSync(path.join(backupDir, name));
+      }
+    } catch {
+      console.warn("database backup prune failed");
+    }
+  }
+
   const apply = db.transaction((batch: { id: string; sql: string }[]) => {
     for (const migration of batch) {
-      const statements = migration.sql
-        .split(";")
-        .map((statement) => statement.trim())
-        .filter(Boolean);
+      const statements = splitSqlStatements(migration.sql);
       for (const statement of statements) {
         db.query(statement).run();
       }
@@ -365,7 +487,7 @@ export function openDb(): Database {
   mkdirSync(dir, { recursive: true });
   const db = new Database(path.resolve(dbPath));
   db.query("PRAGMA foreign_keys = ON").run();
-  migrate(db);
+  migrate(db, MIGRATIONS, path.resolve(dbPath));
   return db;
 }
 

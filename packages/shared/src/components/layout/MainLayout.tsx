@@ -4,6 +4,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { ChatPanel } from "../chat/ChatPanel";
 import { PreviewPanel } from "../preview/PreviewPanel";
 import { DbPanel } from "../db/DbPanel";
+import { MigrationApprovalDialog } from "../db/MigrationApprovalDialog";
 import { FileTreePanel } from "../file-tree/FileTreePanel";
 import { NewAppDialog } from "../app/NewAppDialog";
 import { AppSwitcher } from "../app/AppSwitcher";
@@ -645,6 +646,8 @@ export function MainLayout() {
 
       {/* AI Config Dialog */}
       <AiConfigDialog open={showAiConfig} onOpenChange={setShowAiConfig} />
+
+      <MigrationApprovalDialog />
     </div>
   );
 }

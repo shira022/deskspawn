@@ -1614,7 +1614,15 @@ describe("sidecar flow-harness re-patch hooks", () => {
       body: JSON.stringify({ appId, checkpointId: "snap-1" }),
     });
     expect(restore.status).toBe(200);
-    expect(await restore.json()).toEqual({ ok: true });
+    expect(await restore.json()).toEqual({
+      ok: true,
+      dbState: "no_database",
+      dbRestored: false,
+      checkpointMigrations: [],
+      currentMigrations: [],
+      snapshotAvailable: false,
+      impact: null,
+    });
     expectPatched(projectDir, configPath);
   });
 

@@ -41,6 +41,7 @@ Lifecycle: `proposed` → `accepted` (human) → `superseded`. One decision per 
 | [026](./026-macos-development-support.md) | macOS development support without macOS distribution | proposed | macOS development, first-run environment check, CI platforms |
 | [027](./027-cross-origin-preview-flow-harness.md) | Runtime flow verification across the cross-origin preview iframe (desktop) | proposed | Preview iframe, `run_flow_test` bridge, sidecar Vite plugin injection, generated-app entrypoint |
 | [028](./028-review-loop-harness.md) | In-repo review loop harness (state machine, single verify pipeline) | proposed | `scripts/review-loop.mjs`, `scripts/verify.mjs`, review/fix/verify skills, `.agents/artifacts/` state |
+| [029](./029-generated-app-data-protection.md) | Generated-app data protection (migration approval, DB backups, checkpoint data separation) | proposed | Generated-app DB writes, migrations, checkpoints, build/preview script validation |
 
 ## Adding a decision
 

@@ -1,4 +1,5 @@
 import type { CheckpointInfo, ChatMessage } from "../types";
+import type { CheckpointRestoreResponse } from "./db-safety";
 import { getAppId } from "../engine/tool-executors";
 
 /**
@@ -49,13 +50,16 @@ export function getMessageCountForCheckpoint(
  * Web: IndexedDB のファイルスナップショットから復元 — 監査 2026-08-27 で旧コメント修正）。
  * Throws if the restore fails.
  */
-export async function restoreCheckpoint(checkpointId: string): Promise<void> {
+export async function restoreCheckpoint(
+  checkpointId: string,
+): Promise<CheckpointRestoreResponse | undefined> {
   const pid = getAppId();
   if (!pid) throw new Error("No app selected.");
 
   // tool-executors の復元処理はプラットフォームで自動分岐
   // （デスクトップ: sidecar 実ファイル / Web: IndexedDB スナップショット）
   const { restoreCheckpoint: engineRestore, deleteCheckpointsAfter } = await import("../engine/tool-executors");
-  await engineRestore(pid, checkpointId);
+  const result = await engineRestore(pid, checkpointId);
   await deleteCheckpointsAfter(pid, checkpointId);
+  return result;
 }

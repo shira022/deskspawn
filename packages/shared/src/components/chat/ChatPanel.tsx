@@ -9,12 +9,17 @@ import { PhaseDetailPanel } from "./PhaseDetailPanel";
 import { MessageSquare, Bot, Loader2, ChevronDown, ChevronLeft, ChevronRight, History, Clock, Search, X, WifiOff, AlertTriangle } from "lucide-react";
 import type { ChatMessage as ChatMessageType } from "../../types";
 import { getMessageCountForCheckpoint, restoreCheckpoint } from "../../lib/checkpoint-utils";
+import { applyCheckpointDataRestore } from "../../engine/tool-executors";
+import type { CheckpointRestoreResponse } from "../../lib/db-safety";
+import { CheckpointDataRestoreDialog } from "../db/CheckpointDataRestoreDialog";
 import { newMessageId } from "../../lib/ids";
 import { useChatStream } from "../../hooks/useChatStream";
 import { previewManager } from "../../lib/preview";
 import type { PreviewStatus } from "../../lib/preview";
 
 const useChatSSE = useChatStream;
+
+type DataRestoreOutcome = "restored" | "kept" | "error" | "cancelled";
 
 export function ChatPanel() {
   const messages = useAppStore((s) => s.messages);
@@ -181,6 +186,76 @@ export function ChatPanel() {
     };
   }, []);
 
+  const [dataRestorePrompt, setDataRestorePrompt] = useState<{
+    checkpointId: string;
+    result: CheckpointRestoreResponse;
+  } | null>(null);
+  const [dataRestoreBusy, setDataRestoreBusy] = useState(false);
+  const dataRestoreResolver = useRef<((outcome: DataRestoreOutcome) => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dataRestoreResolver.current?.("cancelled");
+      dataRestoreResolver.current = null;
+    };
+  }, []);
+
+  const promptDataRestore = useCallback(
+    async (
+      checkpointId: string,
+      result: CheckpointRestoreResponse | undefined,
+    ): Promise<DataRestoreOutcome> => {
+      if (result?.dbState !== "diverged") return "kept";
+      return new Promise<DataRestoreOutcome>((resolve) => {
+        if (dataRestoreResolver.current) {
+          dataRestoreResolver.current("kept");
+          dataRestoreResolver.current = null;
+        }
+        dataRestoreResolver.current = resolve;
+        setDataRestorePrompt({ checkpointId, result });
+      });
+    },
+    [],
+  );
+
+  const resolveDataRestore = useCallback(
+    async (restore: boolean): Promise<DataRestoreOutcome> => {
+      const resolve = dataRestoreResolver.current;
+      const prompt = dataRestorePrompt;
+      if (!resolve) return "kept";
+      dataRestoreResolver.current = null;
+      let outcome: DataRestoreOutcome = "kept";
+      if (restore && prompt) {
+        setDataRestoreBusy(true);
+        try {
+          const pid = currentAppId ?? useAppStore.getState().currentAppId;
+          if (!pid) throw new Error("No active app id");
+          await applyCheckpointDataRestore(pid, prompt.checkpointId);
+          outcome = "restored";
+        } catch (e) {
+          outcome = "error";
+          console.warn("[chat] Failed to restore checkpoint data:", e);
+          useAppStore.getState().addMessage({
+            id: newMessageId("msg-err"),
+            role: "assistant",
+            content: t("chat.checkpointDataRestoreFailed", {
+              error: e instanceof Error ? e.message : String(e),
+            }),
+            timestamp: Date.now(),
+          });
+        } finally {
+          setDataRestoreBusy(false);
+          setDataRestorePrompt(null);
+        }
+      } else {
+        setDataRestorePrompt(null);
+      }
+      resolve(outcome);
+      return outcome;
+    },
+    [currentAppId, dataRestorePrompt, t],
+  );
+
   // ── Edit & Regenerate ─────────────────────────────────────────────
 
   const handleEdit = useCallback(
@@ -193,7 +268,13 @@ export function ChatPanel() {
       if (prevAssistantMsg?.checkpointId) {
         try {
           setWorkspaceReady(false);
-          await restoreCheckpoint(prevAssistantMsg.checkpointId);
+          const result = await restoreCheckpoint(prevAssistantMsg.checkpointId);
+          const restoreOutcome = await promptDataRestore(prevAssistantMsg.checkpointId, result);
+          if (restoreOutcome === "cancelled") return;
+          if (restoreOutcome === "error") {
+            setWorkspaceReady(true);
+            return;
+          }
           // 直ちにプレビューを復元後のファイル状態に同期する
           useAppStore.getState().triggerReload();
         } catch (e) {
@@ -218,7 +299,7 @@ export function ChatPanel() {
       const history = [...useAppStore.getState().messages];
       await startGeneration(history);
     },
-    [startGeneration],
+    [startGeneration, promptDataRestore],
   );
 
   const handleRetry = useCallback(
@@ -232,7 +313,13 @@ export function ChatPanel() {
       if (prevAssistantMsg?.checkpointId) {
         try {
           setWorkspaceReady(false);
-          await restoreCheckpoint(prevAssistantMsg.checkpointId);
+          const result = await restoreCheckpoint(prevAssistantMsg.checkpointId);
+          const restoreOutcome = await promptDataRestore(prevAssistantMsg.checkpointId, result);
+          if (restoreOutcome === "cancelled") return;
+          if (restoreOutcome === "error") {
+            setWorkspaceReady(true);
+            return;
+          }
           // 直ちにプレビューを復元後のファイル状態に同期する
           useAppStore.getState().triggerReload();
         } catch (e) {
@@ -256,7 +343,7 @@ export function ChatPanel() {
       const history = [...useAppStore.getState().messages];
       await startGeneration(history);
     },
-    [startGeneration],
+    [startGeneration, promptDataRestore],
   );
 
   // ── Send new message ──────────────────────────────────────────────
@@ -301,32 +388,44 @@ export function ChatPanel() {
 
   const handleNavigateToCheckpoint = useCallback(async (checkpointIndex: number) => {
     const state = useAppStore.getState();
-    const { checkpoints: cps, setWorkspaceReady, setCurrentCheckpointIndex, setVisibleMessageCount, triggerReload, messages: msgs } = state;
+    const { checkpoints: cps, setWorkspaceReady, setCurrentCheckpointIndex, setVisibleMessageCount, triggerReload } = state;
     const cp = cps[checkpointIndex];
     if (!cp) return;
 
     setWorkspaceReady(false);
-    setCurrentCheckpointIndex(checkpointIndex);
-
-    const msgCount = getMessageCountForCheckpoint(cps, msgs, checkpointIndex);
-    if (msgCount >= msgs.length) {
-      setVisibleMessageCount(-1);
-    } else {
-      setVisibleMessageCount(msgCount);
-    }
 
     try {
       const { restoreCheckpoint } = await import("../../engine/tool-executors");
       const pid = useAppStore.getState().currentAppId;
-      if (pid) await restoreCheckpoint(pid, cp.id);
-      // プレビューを復元後のファイル状態に同期する
+      const result = pid ? await restoreCheckpoint(pid, cp.id) : undefined;
+      const restoreOutcome = await promptDataRestore(cp.id, result);
+      if (restoreOutcome === "cancelled") return;
       setWorkspaceReady(true);
+      // プレビューを復元後のファイル状態に同期する
       triggerReload();
+      if (restoreOutcome === "error") return;
+
+      const msgs = useAppStore.getState().messages;
+      const msgCount = getMessageCountForCheckpoint(cps, msgs, checkpointIndex);
+      setCurrentCheckpointIndex(checkpointIndex);
+      if (msgCount >= msgs.length) {
+        setVisibleMessageCount(-1);
+      } else {
+        setVisibleMessageCount(msgCount);
+      }
     } catch (e) {
       console.warn("[chat] Failed to navigate to checkpoint:", e);
       setWorkspaceReady(true);
+      useAppStore.getState().addMessage({
+        id: newMessageId("msg-err"),
+        role: "assistant",
+        content: t("chat.checkpointRestoreFailed", {
+          error: e instanceof Error ? e.message : String(e),
+        }),
+        timestamp: Date.now(),
+      });
     }
-  }, []);
+  }, [promptDataRestore, t]);
 
   // ── Message grouping ──────────────────────────────────────────────
 
@@ -640,6 +739,15 @@ export function ChatPanel() {
       </div>
 
       <ChatInput onSend={handleSend} onStop={handleStop} />
+
+      {dataRestorePrompt && (
+        <CheckpointDataRestoreDialog
+          result={dataRestorePrompt.result}
+          busy={dataRestoreBusy}
+          onRestore={() => void resolveDataRestore(true)}
+          onKeep={() => void resolveDataRestore(false)}
+        />
+      )}
     </div>
   );
 }

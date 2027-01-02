@@ -17,6 +17,7 @@ import { saveChatHistory as saveChatToStorage } from "../lib/storage";
 import type { Artifact, FileAction, DiffAction, TemplateAction } from "@deskspawn/ai-core";
 import { isDesktopEnv } from "../lib/platform";
 import { ensurePreviewPane, getRightPane } from "../lib/preview/pane";
+import type { CheckpointRestoreResponse } from "../lib/db-safety";
 import type { FlowAssertion, FlowStep, FlowTestInput } from "./tools";
 import {
   FLOW_IFRAME_UNAVAILABLE_NOTE,
@@ -418,17 +419,19 @@ export async function createCheckpoint(appId: string, checkpointId?: string): Pr
  * デスクトップ版の「全削除 → 復元」戦略を踏襲し、復元前にチェックポイント
  * スナップショットに含まれないファイルを削除する（orphaned files 対策）。
  */
-export async function restoreCheckpoint(appId: string, checkpointId: string): Promise<void> {
+export async function restoreCheckpoint(
+  appId: string,
+  checkpointId: string,
+): Promise<CheckpointRestoreResponse | undefined> {
   const pid = appId || getAppId();
   if (!pid) throw new Error("No app selected.");
 
   if (isDesktopEnv()) {
-    await checkpointApi("/api/checkpoints/restore", {
+    return checkpointApi<CheckpointRestoreResponse>("/api/checkpoints/restore", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ appId: pid, checkpointId }),
     });
-    return;
   }
 
   const { getSetting } = await import("../lib/storage");
@@ -455,6 +458,21 @@ export async function restoreCheckpoint(appId: string, checkpointId: string): Pr
   for (const [filePath, content] of Object.entries(cp.files)) {
     await writeAppFile(pid, filePath, content);
   }
+  return undefined;
+}
+
+export async function applyCheckpointDataRestore(
+  appId: string,
+  checkpointId: string,
+): Promise<CheckpointRestoreResponse> {
+  if (!isDesktopEnv()) {
+    throw new Error("Not available on web");
+  }
+  return checkpointApi<CheckpointRestoreResponse>("/api/checkpoints/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ appId, checkpointId, restoreDb: true, restoreCode: false }),
+  });
 }
 
 /**

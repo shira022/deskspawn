@@ -236,6 +236,7 @@
     "inputPlaceholder": "Tell me what app you want to build...",
     "sendTitle": "Send (Ctrl+Enter)",
     "checkpointRestoreFailed": "⚠️ Failed to restore checkpoint.\n\n{{error}}\n\nReverting the preview to the latest state.",
+    "checkpointDataRestoreFailed": "Failed to restore the database. {{error}}",
     "streamEndedWithoutResult": "⚠️ The stream ended but the tool result was not obtained",
     "generationComplete": "App generation complete{{sparkle}}{{cost}}",
     "usageTokens": "tokens",
@@ -483,7 +484,63 @@
     "sqlTitle": "SQL",
     "sqlPlaceholder": "Enter a SQL statement",
     "runSql": "Run SQL",
-    "sqlError": "SQL error"
+    "sqlError": "SQL error",
+    "migrationApproval": {
+      "title": "Database changes need your approval",
+      "description": "The AI wants to change how this app stores its data. Nothing has been changed yet.",
+      "showSql": "Show SQL",
+      "hideSql": "Hide SQL",
+      "apply": "Apply changes",
+      "reject": "Don't apply",
+      "destructiveBadge": "This deletes or overwrites data",
+      "change": {
+        "addTable": "Create a new table for {{table}}. Existing data is kept.",
+        "addColumn": "Add a new column {{column}} to {{table}}. Existing data is kept.",
+        "addIndex": "Add a lookup index on {{table}}.",
+        "dropTable": "Delete the whole table {{table}} and all its data. A backup is saved automatically before this change.",
+        "dropColumn": "Delete the column {{column}} in {{table}} and its values. A backup is saved automatically before this change.",
+        "dropIndex": "Remove the lookup index {{index}}.",
+        "rename": "Rename the table {{table}} or one of its columns.",
+        "deleteRowsWhere": "Delete {{count}} existing rows from {{table}}.",
+        "deleteRowsWhereNoCount": "Delete some existing rows from {{table}}.",
+        "deleteRowsAll": "Delete every row in {{table}}. This cannot be undone.",
+        "updateRowsWhere": "Change {{count}} existing rows in {{table}}.",
+        "updateRowsWhereNoCount": "Change some existing rows in {{table}}.",
+        "updateRowsAll": "Overwrite every row in {{table}}.",
+        "insertRows": "Add new rows to {{table}}.",
+        "other": "Run a database change that may alter existing data.",
+        "inspectFailed": "The changes could not be checked automatically. Review the SQL before applying.",
+        "addRequiredColumn": "Add a required column {{column}} to {{table}}. Existing rows may need a value."
+      },
+      "changed": "The proposed changes were updated. Please review the new list."
+    },
+    "backups": {
+      "title": "Backups",
+      "empty": "No backups yet",
+      "restore": "Restore",
+      "confirm": "Replace the current data with this backup?",
+      "restored": "Backup restored.",
+      "failed": "Restore failed.",
+      "loadFailed": "Failed to load backups."
+    }
+  },
+  "checkpoint": {
+    "dbDiverged": {
+      "title": "Restore the database to this point?",
+      "body": "This point in the chat used an older database design. You can restore the data too, or keep the data you have now.",
+      "lostRows": "{{count}} rows added since then will be lost",
+      "changedRows": "{{count}} changed rows will go back to how they were",
+      "restoredRows": "{{count}} deleted rows will come back",
+      "droppedTable": "The table {{table}} ({{count}} rows) will be removed",
+      "countOnly": "Row-level details are not available for {{table}}; those numbers are approximate.",
+      "backupNote": "A backup of the current data is saved automatically, so you can undo this.",
+      "noSnapshotTitle": "Only the app code will be restored",
+      "noSnapshot": "No saved copy of the data exists for this point, so only the app's code can be restored. The current data stays.",
+      "continue": "Continue",
+      "restoreData": "Restore data too",
+      "keepData": "Keep current data",
+      "keepWarning": "The older app design may show errors with the current data."
+    }
   },
   "statusBar": {
     "idle": "Idle",
