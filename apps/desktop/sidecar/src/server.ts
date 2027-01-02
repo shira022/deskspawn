@@ -22,6 +22,11 @@ import { initMCPClients, closeMCPClients } from './mcp-client.js';
 import { findListeningPids, nextFallbackPort } from './port-utils.js';
 import { writeFileAtomic } from './atomic-write.js';
 import { FLOW_HARNESS_ALLOWED_ORIGINS, patchViteConfigForFlowHarness } from './flow-harness.js';
+import {
+  inspectFailedSummary,
+  summarizePendingMigrations,
+  type PendingMigrationSummary,
+} from './migration-guard.js';
 // preview import removed — no longer needed (no Tauri backend)
 
 // ── In-memory API key store (received from Rust backend, never from frontend) ─
@@ -1214,6 +1219,57 @@ let activePreviewDir: string | null = null;
 // adopt a child after the preview lifecycle moved on.
 let apiEpoch = 0;
 
+export interface MigrationGateResult {
+  pendingMigrations: PendingMigrationSummary;
+}
+
+type MigrationInspector = (dir: string) => Promise<PendingMigrationSummary>;
+let migrationInspectorOverride: MigrationInspector | null = null;
+const approvedMigrationIds = new Map<string, Set<string>>();
+const lastBlockedSummary = new Map<string, PendingMigrationSummary>();
+
+export function setMigrationInspectorForTests(fn: MigrationInspector | null): void {
+  migrationInspectorOverride = fn;
+}
+
+export function resetMigrationGateStateForTests(): void {
+  approvedMigrationIds.clear();
+  lastBlockedSummary.clear();
+}
+
+async function currentPendingSummary(dir: string): Promise<PendingMigrationSummary> {
+  if (!fs.existsSync(path.join(dir, 'data', 'app.db'))) {
+    return { databaseExists: false, destructive: false, pending: [] };
+  }
+  try {
+    const resolved = path.resolve(dir);
+    return migrationInspectorOverride
+      ? await migrationInspectorOverride(resolved)
+      : await summarizePendingMigrations(resolved, { bunPath: resolveBunPath() });
+  } catch {
+    return inspectFailedSummary();
+  }
+}
+
+export async function evaluateMigrationGate(dir: string): Promise<PendingMigrationSummary | null> {
+  const resolvedDir = path.resolve(dir);
+  if (!fs.existsSync(path.join(resolvedDir, 'data', 'app.db'))) return null;
+  const summary = await currentPendingSummary(resolvedDir);
+  const approved = approvedMigrationIds.get(resolvedDir) ?? new Set<string>();
+  const pending = summary.pending.filter((item) => !approved.has(item.id));
+  if (pending.length === 0) {
+    lastBlockedSummary.delete(resolvedDir);
+    return null;
+  }
+  const gated: PendingMigrationSummary = {
+    ...summary,
+    destructive: pending.some((item) => item.destructive),
+    pending,
+  };
+  lastBlockedSummary.set(resolvedDir, gated);
+  return gated;
+}
+
 /** Serialize API-server lifecycle operations (start, restart, stop) on one chain. */
 let apiQueue: Promise<unknown> = Promise.resolve();
 export function enqueueApiOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -1239,6 +1295,8 @@ export interface ApiFreshnessResult {
   apiPort: number;
   apiError?: string;
   ignored?: boolean;
+  needsApproval?: boolean;
+  pendingMigrations?: PendingMigrationSummary;
 }
 
 /** Inspect src/server.ts once and return a sha256 hash or a typed failure. */
@@ -1520,6 +1578,19 @@ export async function ensureApiServerFresh(dir: string): Promise<ApiFreshnessRes
       runningHash: apiEntryHash,
       alive: apiReady && apiProcess !== null,
     });
+    if (action === 'start') {
+      const gate = await evaluateMigrationGate(resolvedDir);
+      if (gate) {
+        return {
+          apiChanged: true,
+          restarted: false,
+          stopped: false,
+          apiPort: apiActualPort,
+          needsApproval: true,
+          pendingMigrations: gate,
+        };
+      }
+    }
     if (action === 'none') {
       return { apiChanged: false, restarted: false, stopped: false, apiPort: apiActualPort };
     }
@@ -2774,12 +2845,19 @@ app.post('/api/preview/start', async (req, res) => {
     // node_modules の破損（中断・部分削除など）も修復する。
     console.log(`[preview] Installing deps for ${projectId}...`);
     await installDeps(dir);
-    // フルスタック生成アプリ（ADR-010）: Hono API を先に起動し、
-    // 実ポートを vite.config.ts の /api proxy にパッチしてから vite を起動。
-    await enqueueApiOp(async () => {
-      apiEpoch++;
-      await startApiServer(dir, undefined, { sweepBand: true });
-    });
+    const gate = await evaluateMigrationGate(dir);
+    if (gate) {
+      await enqueueApiOp(async () => {
+        apiEpoch++;
+      });
+    } else {
+      // フルスタック生成アプリ（ADR-010）: Hono API を先に起動し、
+      // 実ポートを vite.config.ts の /api proxy にパッチしてから vite を起動。
+      await enqueueApiOp(async () => {
+        apiEpoch++;
+        await startApiServer(dir, undefined, { sweepBand: true });
+      });
+    }
     await startWorkspaceDevServer(dir);
 
     const ready = await waitForDevServer(30_000);
@@ -2790,7 +2868,12 @@ app.post('/api/preview/start', async (req, res) => {
     }
     const url = `http://localhost:${workspaceDevActualPort}`;
     console.log(`[preview] Ready at ${url}`);
-    res.json({ url, port: workspaceDevActualPort, apiPort: apiActualPort });
+    res.json({
+      url,
+      port: workspaceDevActualPort,
+      apiPort: apiActualPort,
+      ...(gate ? { needsApproval: true, pendingMigrations: gate } : {}),
+    });
   } catch (e: any) {
     console.error('[preview] start failed:', e);
     activePreviewDir = previousActivePreviewDir;
@@ -2834,6 +2917,8 @@ app.post('/api/preview/sync', async (req, res) => {
         apiPort: api.apiPort,
         ...(api.apiError ? { apiError: api.apiError } : {}),
         ...(api.ignored ? { apiIgnored: true } : {}),
+        ...(api.needsApproval ? { needsApproval: true } : {}),
+        ...(api.pendingMigrations ? { pendingMigrations: api.pendingMigrations } : {}),
       });
       return;
     }
@@ -2873,9 +2958,91 @@ app.post('/api/preview/sync', async (req, res) => {
       apiPort: api.apiPort,
       ...(api.apiError ? { apiError: api.apiError } : {}),
       ...(api.ignored ? { apiIgnored: true } : {}),
+      ...(api.needsApproval ? { needsApproval: true } : {}),
+      ...(api.pendingMigrations ? { pendingMigrations: api.pendingMigrations } : {}),
     });
   } catch (e: any) {
     res.status(500).json({ error: e.message || String(e) });
+  }
+});
+
+app.get('/api/preview/migrations/pending', async (req, res) => {
+  try {
+    const appId = String(req.query.appId || '');
+    if (!validateAppIdLike(appId)) {
+      res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
+      return;
+    }
+    const dir = previewDir(appId);
+    if (!fs.existsSync(dir)) {
+      res.status(400).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
+      return;
+    }
+    const summary = await currentPendingSummary(dir);
+    res.json({ pendingMigrations: summary });
+  } catch {
+    res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
+  }
+});
+
+app.post('/api/preview/migrations/approve', async (req, res) => {
+  try {
+    const { appId, ids } = req.body || {};
+    if (typeof appId !== 'string' || !validateAppIdLike(appId)) {
+      res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
+      return;
+    }
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+      res.status(400).json({ error: 'ids must be an array of strings', errorCode: 'INVALID_IDS' });
+      return;
+    }
+    const dir = previewDir(appId);
+    if (!fs.existsSync(dir)) {
+      res.status(400).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
+      return;
+    }
+    const resolvedDir = path.resolve(dir);
+    const summary = await currentPendingSummary(dir);
+    if (summary.pending.length === 0) {
+      res.json({ approved: true, apiPort: apiActualPort });
+      return;
+    }
+    const submitted = [...ids].sort();
+    const current = summary.pending.map((item) => item.id).sort();
+    if (
+      submitted.length !== current.length ||
+      submitted.some((id, index) => id !== current[index])
+    ) {
+      res.status(409).json({ error: 'pending migrations changed', pendingMigrations: summary });
+      return;
+    }
+    const approved = approvedMigrationIds.get(resolvedDir) ?? new Set<string>();
+    for (const id of ids) approved.add(id);
+    approvedMigrationIds.set(resolvedDir, approved);
+    lastBlockedSummary.delete(resolvedDir);
+    const port = await enqueueApiOp(() => startApiServer(dir));
+    res.json({ approved: true, apiPort: apiActualPort, started: port !== 0 });
+  } catch {
+    res.status(500).json({ error: 'Migration approval failed', errorCode: 'MIGRATION_APPROVAL_FAILED' });
+  }
+});
+
+app.post('/api/preview/migrations/reject', async (req, res) => {
+  try {
+    const { appId } = req.body || {};
+    if (typeof appId !== 'string' || !validateAppIdLike(appId)) {
+      res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
+      return;
+    }
+    const dir = previewDir(appId);
+    if (!fs.existsSync(dir)) {
+      res.status(400).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
+      return;
+    }
+    lastBlockedSummary.delete(path.resolve(dir));
+    res.json({ rejected: true });
+  } catch {
+    res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
   }
 });
 
