@@ -1953,9 +1953,13 @@ app.post('/api/checkpoints', async (req, res) => {
 // Restore an app from a checkpoint
 app.post('/api/checkpoints/restore', async (req, res) => {
   try {
-    const { appId, checkpointId } = req.body || {};
+    const { appId, checkpointId, restoreDb } = req.body || {};
     if (!appId || !checkpointId) {
       res.status(400).json({ error: 'appId and checkpointId are required', errorCode: 'PARAMS_REQUIRED' });
+      return;
+    }
+    if (restoreDb !== undefined && typeof restoreDb !== 'boolean') {
+      res.status(400).json({ error: 'Invalid restoreDb', errorCode: 'INVALID_RESTORE_DB' });
       return;
     }
     if (!validateAppIdLike(appId)) {
@@ -1971,9 +1975,32 @@ app.post('/api/checkpoints/restore', async (req, res) => {
       res.status(404).json({ error: 'App directory not found', errorCode: 'APP_DIR_NOT_FOUND' });
       return;
     }
-    await executors.restoreCheckpoint(dir, checkpointId);
+    const result = await executors.restoreCheckpoint(dir, checkpointId);
     patchViteConfigForFlowHarness(dir);
-    res.json({ ok: true });
+    if (result.dbState === 'diverged' && restoreDb !== true) {
+      res.json({ ok: true, ...result });
+      return;
+    }
+    if (result.dbState === 'diverged' && restoreDb === true) {
+      if (!result.snapshotAvailable) {
+        res.status(409).json({
+          error: 'Checkpoint DB snapshot not found',
+          errorCode: 'CHECKPOINT_DB_SNAPSHOT_MISSING',
+        });
+        return;
+      }
+      await executors.applyCheckpointDbRestore(dir, checkpointId);
+      await enqueueApiOp(async () => {
+        if (apiRunningDir === path.resolve(dir)) stopApiServer();
+      });
+      res.json({ ok: true, ...result, dbRestored: true });
+      return;
+    }
+    if (result.dbState === 'no_database') {
+      res.json({ ok: true });
+      return;
+    }
+    res.json({ ok: true, ...result });
   } catch (e: any) {
     res.status(500).json({ error: e.message, errorCode: 'CHECKPOINT_RESTORE_FAILED' });
   }
@@ -2164,9 +2191,13 @@ app.post('/projects/checkpoint', async (_req, res) => {
 
 app.post('/projects/restore', async (req, res) => {
   try {
-    const { checkpointId } = req.body;
+    const { checkpointId, restoreDb } = req.body || {};
     if (!checkpointId) {
       res.status(400).json({ error: 'checkpointId is required', errorCode: 'CHECKPOINT_ID_REQUIRED' });
+      return;
+    }
+    if (restoreDb !== undefined && typeof restoreDb !== 'boolean') {
+      res.status(400).json({ error: 'Invalid restoreDb', errorCode: 'INVALID_RESTORE_DB' });
       return;
     }
     if (!validateCheckpointId(checkpointId)) {
@@ -2174,11 +2205,28 @@ app.post('/projects/restore', async (req, res) => {
       return;
     }
     const workspaceDir = executors.getWorkspaceDir();
-    await executors.restoreCheckpoint(workspaceDir, checkpointId);
-    // Restart dev server
+    const result = await executors.restoreCheckpoint(workspaceDir, checkpointId);
+    if (result.dbState === 'diverged' && restoreDb !== true) {
+      res.json({ success: false, needsDataChoice: true, ...result });
+      return;
+    }
+    if (result.dbState === 'diverged' && restoreDb === true) {
+      if (!result.snapshotAvailable) {
+        res.status(409).json({
+          error: 'Checkpoint DB snapshot not found',
+          errorCode: 'CHECKPOINT_DB_SNAPSHOT_MISSING',
+        });
+        return;
+      }
+      await executors.applyCheckpointDbRestore(workspaceDir, checkpointId);
+      stopWorkspaceDevServer();
+      startWorkspaceDevServer(workspaceDir);
+      res.json({ success: true, ...result, dbRestored: true });
+      return;
+    }
     stopWorkspaceDevServer();
     startWorkspaceDevServer(workspaceDir);
-    res.json({ success: true });
+    res.json({ success: true, ...result });
   } catch (e: any) {
     res.status(500).json({ error: e.message, errorCode: 'INTERNAL_ERROR' });
   }
