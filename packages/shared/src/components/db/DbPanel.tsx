@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -26,6 +27,12 @@ import {
   updateAppDbCell,
 } from "../../lib/db-viewer";
 import type { DbRows, DbSchema, DbSqlResult, DbTable } from "../../lib/db-viewer";
+import {
+  dbSafetyAvailable,
+  listDbBackups,
+  restoreDbBackup,
+} from "../../lib/db-safety";
+import type { DbBackupInfo } from "../../lib/db-safety";
 import { DbErDiagram } from "./DbErDiagram";
 
 type Tab = "er" | "tables" | "data";
@@ -75,6 +82,25 @@ export function DbPanel() {
   const [sqlResult, setSqlResult] = useState<DbSqlResult | null>(null);
   const [sqlError, setSqlError] = useState<string | null>(null);
   const [sqlRunning, setSqlRunning] = useState(false);
+  const [backupsOpen, setBackupsOpen] = useState(false);
+  const [backups, setBackups] = useState<DbBackupInfo[]>([]);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [backupsError, setBackupsError] = useState<string | null>(null);
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const [confirmBackup, setConfirmBackup] = useState<string | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+
+  const loadBackups = useCallback(async (appId: string) => {
+    setBackupsLoading(true);
+    setBackupsError(null);
+    try {
+      setBackups(await listDbBackups(appId));
+    } catch (error) {
+      setBackupsError(String(error));
+    } finally {
+      setBackupsLoading(false);
+    }
+  }, []);
 
   const loadSchema = useCallback(async (appId: string) => {
     setSchemaLoading(true);
@@ -202,6 +228,34 @@ export function DbPanel() {
       setSqlRunning(false);
     }
   }, [currentAppId, sqlText, selectedTable, offset, schema, loadRows, loadSchema]);
+
+  const toggleBackups = useCallback(() => {
+    setBackupsOpen((current) => {
+      const next = !current;
+      if (next && currentAppId) void loadBackups(currentAppId);
+      return next;
+    });
+  }, [currentAppId, loadBackups]);
+
+  const handleRestoreBackup = useCallback(
+    async (fileName: string) => {
+      if (!currentAppId) return;
+      setRestoringBackup(true);
+      setBackupStatus(null);
+      try {
+        await restoreDbBackup(currentAppId, fileName);
+        setBackupStatus(t("db.backups.restored"));
+      } catch {
+        setBackupStatus(t("db.backups.failed"));
+      } finally {
+        setConfirmBackup(null);
+        setRestoringBackup(false);
+        await loadBackups(currentAppId);
+        await loadSchema(currentAppId);
+      }
+    },
+    [currentAppId, loadBackups, loadSchema, t],
+  );
 
   if (!currentAppId) {
     return (
@@ -496,6 +550,104 @@ export function DbPanel() {
           </div>
         )}
       </div>
+
+      {dbSafetyAvailable() && (
+        <div className="border-t bg-muted/10">
+          <button
+            type="button"
+            data-testid="db-backups-toggle"
+            aria-expanded={backupsOpen}
+            onClick={toggleBackups}
+            className="flex w-full items-center gap-1 px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            {backupsOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            {t("db.backups.title")}
+          </button>
+          {backupsOpen && (
+            <div className="max-h-48 overflow-auto border-t px-3 py-2">
+              {backupsLoading ? (
+                <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  {t("db.loading")}
+                </p>
+              ) : (
+                <>
+                  {backupStatus && (
+                    <p role="status" data-testid="db-backups-status" className="mb-2 text-[11px] text-primary">
+                      {backupStatus}
+                    </p>
+                  )}
+                  {backupsError && (
+                    <p className="mb-2 flex items-center gap-1 text-[11px] text-destructive">
+                      <AlertTriangle className="h-3 w-3" />
+                      {backupsError}
+                    </p>
+                  )}
+                  {backups.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">{t("db.backups.empty")}</p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {backups.map((backup) => (
+                        <li
+                          key={backup.fileName}
+                          data-testid="db-backup-item"
+                          className="rounded border bg-background px-2 py-1.5 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate font-medium">
+                                {new Date(backup.modifiedAt).toLocaleString()}
+                              </p>
+                              <p className="truncate text-muted-foreground">
+                                {backup.fileName} · {(backup.sizeBytes / 1024).toFixed(1)} KB
+                              </p>
+                            </div>
+                            {confirmBackup !== backup.fileName && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmBackup(backup.fileName)}
+                                disabled={restoringBackup}
+                                className="shrink-0 rounded border px-2 py-0.5 hover:bg-muted disabled:opacity-40"
+                              >
+                                {t("db.backups.restore")}
+                              </button>
+                            )}
+                          </div>
+                          {confirmBackup === backup.fileName && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2 border-t pt-1.5">
+                              <span className="text-destructive">{t("db.backups.confirm")}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleRestoreBackup(backup.fileName)}
+                                disabled={restoringBackup}
+                                className="rounded bg-primary px-2 py-0.5 text-primary-foreground disabled:opacity-40"
+                              >
+                                {t("db.backups.restore")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmBackup(null)}
+                                disabled={restoringBackup}
+                                className="rounded border px-2 py-0.5 disabled:opacity-40"
+                              >
+                                {t("common.cancel")}
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

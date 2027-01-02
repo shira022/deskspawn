@@ -28,7 +28,7 @@ Protect generated-app data with four mechanisms:
 | Concern | Decision |
 |---|---|
 | Approval gate | Before the generated app API server starts with pending migrations, the sidecar holds the restart and returns a structured summary of each pending change. The UI shows plain-language statements in the user's language, built deterministically from the parsed SQL plus affected row counts (no LLM call), with a collapsed "Show SQL" disclosure holding the raw SQL. Destructive changes are highlighted. Nothing is applied until the user approves. |
-| Backups | The template snapshots `data/app.db` with `VACUUM INTO` under `.deskspawn/db-backups/` before applying pending migrations, keeping the newest 5. Rust commands list and restore backups (pre-restore safety copy taken first); the DB panel exposes them. |
+| Backups | The template snapshots `data/app.db` with `VACUUM INTO` under `.deskspawn/db-backups/` before applying pending migrations, keeping the newest 5. Sidecar endpoints list and restore backups (pre-restore safety copy taken first, API server stopped before the swap); the DB panel exposes them. |
 | Checkpoints | Code checkpoints exclude `data/`. Each checkpoint stores its own DB snapshot and applied migration ids under its directory. On restore, if the DB has migrations the checkpoint code does not know, a plain-language dialog shows the impact (rows added since, changed, deleted, whole tables dropped) and lets the user restore the data too (recommended, undoable via the automatic pre-restore backup) or keep current data. |
 | Script validation | `scripts.build` and `scripts.preview` must equal the template values (`tsc -b && vite build`, `vite preview`), enforced wherever `scripts.dev` is validated and in the Rust command allowlist. |
 

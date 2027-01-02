@@ -9,9 +9,13 @@ const mocks = vi.hoisted(() => ({
   deleteAppDbRow: vi.fn(),
   runAppDbSql: vi.fn(),
   dbViewerAvailable: vi.fn(() => true),
+  listDbBackups: vi.fn(),
+  restoreDbBackup: vi.fn(),
+  dbSafetyAvailable: vi.fn(() => true),
 }));
 
 vi.mock("../../lib/db-viewer", () => mocks);
+vi.mock("../../lib/db-safety", () => mocks);
 
 const mockStore = { currentAppId: "app-1" as string | null };
 vi.mock("../../store/useAppStore", () => ({
@@ -50,6 +54,13 @@ vi.mock("react-i18next", () => ({
         "db.sqlPlaceholder": "Enter SQL",
         "db.runSql": "Run SQL",
         "db.sqlError": "SQL error",
+        "db.backups.title": "Backups",
+        "db.backups.empty": "No backups yet",
+        "db.backups.restore": "Restore",
+        "db.backups.confirm": "Replace the current data with this backup?",
+        "db.backups.restored": "Backup restored.",
+        "db.backups.failed": "Restore failed.",
+        "common.cancel": "Cancel",
       };
       let text = translations[key] ?? key;
       if (options) {
@@ -107,6 +118,15 @@ beforeEach(() => {
     rows: [],
     rows_affected: 1,
   });
+  mocks.dbSafetyAvailable.mockReturnValue(true);
+  mocks.listDbBackups.mockResolvedValue([
+    {
+      fileName: "backup-2026-01-01T00-00-00Z.db",
+      sizeBytes: 2048,
+      modifiedAt: "2026-01-01T00:00:00Z",
+    },
+  ]);
+  mocks.restoreDbBackup.mockResolvedValue(undefined);
   vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 
@@ -226,5 +246,44 @@ describe("DbPanel", () => {
     expect(await screen.findByTestId("db-sql-result")).toHaveTextContent(
       "1 rows affected",
     );
+  });
+
+  it("expands backups and shows the backup file with size and date", async () => {
+    await renderLoadedPanel();
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    await waitFor(() =>
+      expect(mocks.listDbBackups).toHaveBeenCalledWith("app-1"),
+    );
+    const item = await screen.findByTestId("db-backup-item");
+    expect(item).toHaveTextContent("backup-2026-01-01T00-00-00Z.db · 2.0 KB");
+    expect(item).toHaveTextContent(new Date("2026-01-01T00:00:00Z").toLocaleString());
+  });
+
+  it("confirms inline and calls restoreDbBackup with the file name", async () => {
+    await renderLoadedPanel();
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    await screen.findByTestId("db-backup-item");
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(screen.getByText("Replace the current data with this backup?")).toBeInTheDocument();
+    expect(window.confirm).not.toHaveBeenCalledWith("Replace the current data with this backup?");
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() =>
+      expect(mocks.restoreDbBackup).toHaveBeenCalledWith(
+        "app-1",
+        "backup-2026-01-01T00-00-00Z.db",
+      ),
+    );
+    expect(await screen.findByTestId("db-backups-status")).toHaveTextContent(
+      "Backup restored.",
+    );
+    expect(mocks.listDbBackups).toHaveBeenCalledTimes(2);
+    expect(mocks.getAppDbSchema).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the empty state when no backups exist", async () => {
+    mocks.listDbBackups.mockResolvedValueOnce([]);
+    await renderLoadedPanel();
+    fireEvent.click(screen.getByTestId("db-backups-toggle"));
+    expect(await screen.findByText("No backups yet")).toBeInTheDocument();
   });
 });

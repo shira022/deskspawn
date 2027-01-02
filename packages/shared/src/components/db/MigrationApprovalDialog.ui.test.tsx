@@ -1,0 +1,171 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MigrationApprovalDialog } from "./MigrationApprovalDialog";
+import type { PendingMigrationSummary } from "../../lib/db-safety";
+
+const mocks = vi.hoisted(() => ({
+  approvePendingMigrations: vi.fn(),
+  rejectPendingMigrations: vi.fn(),
+  setPendingMigrationApproval: vi.fn(),
+  triggerReload: vi.fn(),
+}));
+
+vi.mock("../../lib/db-safety", () => mocks);
+
+const mockStore = {
+  pendingMigrationApproval: null as { appId: string; summary: PendingMigrationSummary } | null,
+  setPendingMigrationApproval: mocks.setPendingMigrationApproval,
+  triggerReload: mocks.triggerReload,
+};
+
+vi.mock("../../store/useAppStore", () => ({
+  useAppStore: (selector: (state: typeof mockStore) => unknown) => selector(mockStore),
+}));
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>): string => {
+      const translations: Record<string, string> = {
+        "db.migrationApproval.title": "Database changes need your approval",
+        "db.migrationApproval.description": "Nothing has been changed yet.",
+        "db.migrationApproval.destructiveBadge": "This deletes or overwrites data",
+        "db.migrationApproval.showSql": "Show SQL",
+        "db.migrationApproval.hideSql": "Hide SQL",
+        "db.migrationApproval.apply": "Apply changes",
+        "db.migrationApproval.reject": "Don't apply",
+        "db.migrationApproval.change.addColumn": "Add column {{column}} to {{table}}",
+        "db.migrationApproval.change.deleteRowsWhere": "Delete {{count}} rows from {{table}}",
+        "db.migrationApproval.change.deleteRowsAll": "Delete every row in {{table}}",
+        "db.migrationApproval.change.updateRowsWhere": "Change {{count}} rows in {{table}}",
+        "db.migrationApproval.change.updateRowsAll": "Overwrite every row in {{table}}",
+        "db.migrationApproval.change.inspectFailed": "Could not check changes",
+      };
+      let text = translations[key] ?? key;
+      if (options) {
+        for (const [name, value] of Object.entries(options)) {
+          text = text.split(`{{${name}}}`).join(String(value));
+        }
+      }
+      return text;
+    },
+  }),
+}));
+
+const approval: NonNullable<typeof mockStore.pendingMigrationApproval> = {
+  appId: "app-1",
+  summary: {
+    databaseExists: true,
+    destructive: true,
+    pending: [
+      {
+        id: "0001_add_email",
+        sql: "ALTER TABLE users ADD COLUMN email TEXT; DELETE FROM users WHERE inactive = 1;",
+        destructive: true,
+        changes: [
+          {
+            kind: "add_column",
+            destructive: false,
+            summaryKey: "db.migrationApproval.change.addColumn",
+            params: { table: "users", column: "email" },
+            sql: "ALTER TABLE users ADD COLUMN email TEXT;",
+          },
+          {
+            kind: "delete_rows",
+            hasWhere: true,
+            destructive: true,
+            summaryKey: "db.migrationApproval.change.deleteRowsWhere",
+            params: { table: "users" },
+            rowsAffected: 7,
+            sql: "DELETE FROM users WHERE inactive = 1;",
+          },
+        ],
+      },
+      {
+        id: "0002_cleanup",
+        sql: "DELETE FROM posts;",
+        destructive: true,
+        changes: [
+          {
+            kind: "delete_rows",
+            hasWhere: false,
+            destructive: true,
+            summaryKey: "db.migrationApproval.change.deleteRowsWhere",
+            params: { table: "posts" },
+            rowsAffected: 3,
+            sql: "DELETE FROM posts;",
+          },
+        ],
+      },
+    ],
+  },
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockStore.pendingMigrationApproval = approval;
+  mocks.approvePendingMigrations.mockResolvedValue(undefined);
+  mocks.rejectPendingMigrations.mockResolvedValue(undefined);
+});
+
+describe("MigrationApprovalDialog", () => {
+  it("returns null when no approval is pending", () => {
+    mockStore.pendingMigrationApproval = null;
+    render(<MigrationApprovalDialog />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("renders plain-language lines with interpolated params and destructive badge without SQL", () => {
+    render(<MigrationApprovalDialog />);
+    const dialog = screen.getByRole("dialog", { name: "Database changes need your approval" });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByText("This deletes or overwrites data")).toBeInTheDocument();
+    expect(screen.getByText("Add column email to users")).toBeInTheDocument();
+    expect(screen.getByText("Delete 7 rows from users")).toBeInTheDocument();
+    expect(screen.getByText("Delete every row in posts")).toBeInTheDocument();
+    expect(dialog.textContent).not.toContain("ALTER TABLE");
+    expect(dialog.textContent).not.toContain("0001_add_email");
+  });
+
+  it("hides SQL until the disclosure is opened", () => {
+    render(<MigrationApprovalDialog />);
+    expect(screen.queryByText(/ALTER TABLE users/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show SQL" }));
+    expect(screen.getByText(/-- 0001_add_email/)).toHaveTextContent(
+      "ALTER TABLE users ADD COLUMN email TEXT;",
+    );
+    expect(screen.getByText(/-- 0001_add_email/)).toHaveTextContent("-- 0002_cleanup");
+    fireEvent.click(screen.getByRole("button", { name: "Hide SQL" }));
+    expect(screen.queryByText(/ALTER TABLE users/)).not.toBeInTheDocument();
+  });
+
+  it("approves pending ids, clears state and triggers reload", async () => {
+    render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    await waitFor(() =>
+      expect(mocks.approvePendingMigrations).toHaveBeenCalledWith("app-1", [
+        "0001_add_email",
+        "0002_cleanup",
+      ]),
+    );
+    expect(mocks.setPendingMigrationApproval).toHaveBeenCalledWith(null);
+    expect(mocks.triggerReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects pending migrations and clears state", async () => {
+    render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Don't apply" }));
+    await waitFor(() =>
+      expect(mocks.rejectPendingMigrations).toHaveBeenCalledWith("app-1"),
+    );
+    expect(mocks.setPendingMigrationApproval).toHaveBeenCalledWith(null);
+    expect(mocks.triggerReload).not.toHaveBeenCalled();
+  });
+
+  it("shows an inline error when approval fails", async () => {
+    mocks.approvePendingMigrations.mockRejectedValueOnce(new Error("Server refused"));
+    render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Server refused");
+    expect(mocks.setPendingMigrationApproval).not.toHaveBeenCalled();
+  });
+});
