@@ -534,6 +534,44 @@ describe('summarizePendingMigrations', () => {
       'db.migrationApproval.change.inspectFailed',
     );
   });
+
+  it('fails closed on readAppliedIds failure', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'data', 'app.db'), '');
+    const summary = await summarizePendingMigrations(tmpDir, {
+      readMigrations: async () => [],
+      readAppliedIds: async () => {
+        throw new Error('corrupt database');
+      },
+    });
+    expect(summary).toEqual(inspectFailedSummary());
+  });
+
+  it('fails closed when the applied-ids bun script outputs the read error marker', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'data', 'app.db'), 'not a real db');
+    const fakeBun = path.join(tmpDir, 'fake-bun.sh');
+    fs.writeFileSync(fakeBun, '#!/bin/sh\necho "__READ_ERROR__"\nexit 1\n', 'utf-8');
+    fs.chmodSync(fakeBun, 0o755);
+    const summary = await summarizePendingMigrations(tmpDir, {
+      bunPath: fakeBun,
+      readMigrations: async () => [],
+    });
+    expect(summary).toEqual(inspectFailedSummary());
+  });
+
+  it('fails closed when the applied-ids bun script outputs a non-array', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'data', 'app.db'), '');
+    const fakeBun = path.join(tmpDir, 'fake-bun.sh');
+    fs.writeFileSync(fakeBun, '#!/bin/sh\necho \'{"ids":[]}\'\n', 'utf-8');
+    fs.chmodSync(fakeBun, 0o755);
+    const summary = await summarizePendingMigrations(tmpDir, {
+      bunPath: fakeBun,
+      readMigrations: async () => [],
+    });
+    expect(summary).toEqual(inspectFailedSummary());
+  });
 });
 
 describe('evaluateMigrationGate', () => {

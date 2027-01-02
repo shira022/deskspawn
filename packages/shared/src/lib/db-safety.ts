@@ -34,7 +34,8 @@ export interface PendingMigrationSummary {
 export class MigrationApprovalChangedError extends Error {
   constructor(
     message: string,
-    readonly pendingMigrations: PendingMigrationSummary,
+    readonly pendingMigrations: PendingMigrationSummary | null,
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "MigrationApprovalChangedError";
@@ -99,14 +100,17 @@ export async function getPendingMigrations(appId: string): Promise<PendingMigrat
   return body?.pendingMigrations ?? null;
 }
 
-export async function approvePendingMigrations(appId: string, ids: string[]): Promise<void> {
+export async function approvePendingMigrations(
+  appId: string,
+  migrations: Array<{ id: string; sql: string }>,
+): Promise<void> {
   if (!dbSafetyAvailable()) {
     throw new Error("Not available on web");
   }
   const res = await sidecarFetch("/api/preview/migrations/approve", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ appId, ids }),
+    body: JSON.stringify({ appId, migrations }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
@@ -121,9 +125,14 @@ export async function approvePendingMigrations(appId: string, ids: string[]): Pr
       (body as { pendingMigrations?: unknown }).pendingMigrations &&
       typeof (body as { pendingMigrations: unknown }).pendingMigrations === "object"
     ) {
+      const record = body as {
+        errorCode?: unknown;
+        pendingMigrations: PendingMigrationSummary;
+      };
       throw new MigrationApprovalChangedError(
         message,
-        (body as { pendingMigrations: PendingMigrationSummary }).pendingMigrations,
+        record.pendingMigrations,
+        typeof record.errorCode === "string" ? record.errorCode : null,
       );
     }
     throw new Error(message);

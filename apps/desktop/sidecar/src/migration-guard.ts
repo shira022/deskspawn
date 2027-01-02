@@ -607,8 +607,13 @@ try {
   const rows = db.query("SELECT id FROM _migrations").all();
   console.log(JSON.stringify(rows.map((r) => r.id)));
   db.close();
-} catch {
-  console.log("[]");
+} catch (e) {
+  if (String(e).includes("no such table")) {
+    console.log("[]");
+  } else {
+    console.log("__READ_ERROR__");
+    process.exit(1);
+  }
 }`;
 
 const COUNT_ROWS_SCRIPT = `import { Database } from "bun:sqlite";
@@ -643,18 +648,19 @@ async function defaultReadAppliedIds(
     cwd: path.dirname(path.dirname(dbPath)),
     env: {},
   });
-  if (out === null) return { exists: true, ids: [] };
-  try {
-    const parsed = JSON.parse(out) as unknown;
-    return {
-      exists: true,
-      ids: Array.isArray(parsed)
-        ? parsed.filter((id): id is string => typeof id === 'string')
-        : [],
-    };
-  } catch {
-    return { exists: true, ids: [] };
+  if (out === null || out === '__READ_ERROR__') {
+    throw new Error('Failed to read applied migration ids');
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    throw new Error('Invalid applied migration ids output');
+  }
+  if (!Array.isArray(parsed) || !parsed.every((id) => typeof id === 'string')) {
+    throw new Error('Invalid applied migration ids output');
+  }
+  return { exists: true, ids: parsed };
 }
 
 async function defaultCountRows(

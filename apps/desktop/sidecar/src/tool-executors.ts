@@ -611,6 +611,60 @@ export async function restoreCheckpoint(
   return await evaluateCheckpointDb(workspaceDir, checkpointId);
 }
 
+export function pruneBackupsWithSiblings(dir: string, max = 5, keepFileName?: string): void {
+  const before = fsSync.existsSync(dir)
+    ? fsSync.readdirSync(dir).filter((name) => name.endsWith('.db'))
+    : [];
+  pruneBackups(dir, max, keepFileName);
+  const after = new Set(fsSync.existsSync(dir) ? fsSync.readdirSync(dir) : []);
+  for (const name of before) {
+    if (after.has(name)) continue;
+    for (const suffix of ['-wal', '-shm']) {
+      const sibling = `${name}${suffix}`;
+      if (!after.has(sibling)) continue;
+      try {
+        fsSync.rmSync(confineToDir(dir, sibling), { force: true });
+      } catch (e) {
+        console.warn('[checkpoint] Failed to prune backup sibling', { sibling }, e);
+      }
+    }
+  }
+}
+
+export async function createPreRestoreBackup(
+  dbPath: string,
+  backupDir: string,
+  backupName: string,
+): Promise<void> {
+  const backupPath = confineToDir(backupDir, backupName);
+  try {
+    await snapshotDatabase(dbPath, backupPath);
+    return;
+  } catch (e) {
+    console.warn('[checkpoint] Database snapshot failed; using raw file backup', e);
+  }
+  const written: string[] = [];
+  try {
+    fsSync.mkdirSync(backupDir, { recursive: true });
+    fsSync.copyFileSync(dbPath, backupPath);
+    written.push(backupPath);
+    for (const suffix of ['-wal', '-shm']) {
+      const src = `${dbPath}${suffix}`;
+      if (!fsSync.existsSync(src)) continue;
+      const dest = `${backupPath}${suffix}`;
+      fsSync.copyFileSync(src, dest);
+      written.push(dest);
+    }
+  } catch (e) {
+    for (const p of written) {
+      try { fsSync.rmSync(p, { force: true }); } catch { /* already gone */ }
+    }
+    throw new Error(`Failed to create pre-restore backup: ${e instanceof Error ? e.message : String(e)}`, {
+      cause: e,
+    });
+  }
+}
+
 export async function applyCheckpointDbRestore(
   workspaceDir: string,
   checkpointId: string,
@@ -626,7 +680,6 @@ export async function applyCheckpointDbRestore(
   const backupDir = confineToDir(workspaceDir, '.deskspawn', 'db-backups');
 
   if (fsSync.existsSync(dbPath)) {
-    fsSync.mkdirSync(backupDir, { recursive: true });
     let stampMs = Date.now();
     let backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-checkpoint-restore.db`;
     let backupPath = confineToDir(backupDir, backupName);
@@ -635,15 +688,29 @@ export async function applyCheckpointDbRestore(
       backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-checkpoint-restore.db`;
       backupPath = confineToDir(backupDir, backupName);
     }
-    await snapshotDatabase(dbPath, backupPath);
-    pruneBackups(backupDir, 5, backupName);
+    await createPreRestoreBackup(dbPath, backupDir, backupName);
+    pruneBackupsWithSiblings(backupDir, 5, backupName);
   }
 
   fsSync.mkdirSync(dataDir, { recursive: true });
-  fsSync.copyFileSync(snapshotPath, dbPath);
-  for (const suffix of ['-wal', '-shm']) {
-    const sidecarPath = confineToDir(dataDir, `app.db${suffix}`);
-    if (fsSync.existsSync(sidecarPath)) fsSync.rmSync(sidecarPath, { force: true });
+  const tmpPath = confineToDir(
+    dataDir,
+    `app.db.restore-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  try {
+    fsSync.copyFileSync(snapshotPath, tmpPath);
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecarPath = confineToDir(dataDir, `app.db${suffix}`);
+      if (fsSync.existsSync(sidecarPath)) fsSync.rmSync(sidecarPath, { force: true });
+    }
+    try {
+      fsSync.renameSync(tmpPath, dbPath);
+    } catch {
+      fsSync.copyFileSync(tmpPath, dbPath);
+      fsSync.rmSync(tmpPath, { force: true });
+    }
+  } finally {
+    fsSync.rmSync(tmpPath, { force: true });
   }
   console.log('[checkpoint] Applied DB restore', { checkpointId });
 }

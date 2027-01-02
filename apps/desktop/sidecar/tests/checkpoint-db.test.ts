@@ -13,6 +13,7 @@ import {
 import {
   applyCheckpointDbRestore,
   createCheckpoint,
+  pruneBackupsWithSiblings,
   restoreCheckpoint,
 } from '../src/tool-executors.js';
 
@@ -337,14 +338,39 @@ describe('applyCheckpointDbRestore', () => {
     expect(readDb(path.join(dir, 'data', 'app.db'))).toBe(dbContent(['snapshot']));
   });
 
-  it('throws and leaves app.db intact when the safety snapshot fails', async () => {
+  it('falls back to a raw file safety backup when snapshotDb fails', async () => {
     const dir = tempDir();
     writeDb(path.join(dir, 'data', 'app.db'), ['current-only']);
+    fs.writeFileSync(path.join(dir, 'data', 'app.db-wal'), 'wal');
+    fs.writeFileSync(path.join(dir, 'data', 'app.db-shm'), 'shm');
     writeDb(path.join(cpDir(dir, 'cp-fail-backup'), '.db-snapshot', 'app.db'), ['snapshot']);
     failSnapshot = true;
 
-    await expect(applyCheckpointDbRestore(dir, 'cp-fail-backup')).rejects.toThrow(
-      'snapshot failed',
+    await applyCheckpointDbRestore(dir, 'cp-fail-backup');
+    expect(readDb(path.join(dir, 'data', 'app.db'))).toBe(dbContent(['snapshot']));
+    expect(fs.existsSync(path.join(dir, 'data', 'app.db-wal'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'data', 'app.db-shm'))).toBe(false);
+
+    const backupDir = path.join(dir, '.deskspawn', 'db-backups');
+    const backups = fs.readdirSync(backupDir);
+    const base = backups.find((name) => name.endsWith('.db'));
+    expect(base).toBeDefined();
+    expect(backups.sort()).toEqual([base!, `${base!}-shm`, `${base!}-wal`].sort());
+    expect(readDb(path.join(backupDir, base!))).toBe(dbContent(['current-only']));
+    expect(fs.readFileSync(path.join(backupDir, `${base!}-wal`), 'utf-8')).toBe('wal');
+    expect(fs.readFileSync(path.join(backupDir, `${base!}-shm`), 'utf-8')).toBe('shm');
+  });
+
+  it('throws and leaves app.db intact when both snapshot and raw copy fail', async () => {
+    const dir = tempDir();
+    writeDb(path.join(dir, 'data', 'app.db'), ['current-only']);
+    writeDb(path.join(cpDir(dir, 'cp-fail-all'), '.db-snapshot', 'app.db'), ['snapshot']);
+    fs.mkdirSync(path.join(dir, '.deskspawn'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.deskspawn', 'db-backups'), 'blocker');
+    failSnapshot = true;
+
+    await expect(applyCheckpointDbRestore(dir, 'cp-fail-all')).rejects.toThrow(
+      'Failed to create pre-restore backup',
     );
     expect(readDb(path.join(dir, 'data', 'app.db'))).toBe(dbContent(['current-only']));
   });
@@ -414,6 +440,26 @@ describe('pruneBackups', () => {
       '2027-01-05-backup.db',
       '2027-01-06-backup.db',
       '2027-01-07-backup.db',
+    ]);
+  });
+
+  it('pruneBackupsWithSiblings removes -wal/-shm of pruned backups but keeps kept siblings', () => {
+    const dir = tempDir();
+    for (let i = 1; i <= 6; i++) {
+      fs.writeFileSync(path.join(dir, `2027-01-0${i}-backup.db`), `db-${i}`);
+    }
+    fs.writeFileSync(path.join(dir, '2027-01-01-backup.db-wal'), 'wal-1');
+    fs.writeFileSync(path.join(dir, '2027-01-01-backup.db-shm'), 'shm-1');
+    fs.writeFileSync(path.join(dir, '2027-01-02-backup.db-wal'), 'wal-2');
+
+    pruneBackupsWithSiblings(dir, 5, '2027-01-02-backup.db');
+    expect(fs.readdirSync(dir).sort()).toEqual([
+      '2027-01-02-backup.db',
+      '2027-01-02-backup.db-wal',
+      '2027-01-03-backup.db',
+      '2027-01-04-backup.db',
+      '2027-01-05-backup.db',
+      '2027-01-06-backup.db',
     ]);
   });
 });

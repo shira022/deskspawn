@@ -328,6 +328,7 @@ function splitSqlStatements(sql: string): string[] {
   let current = "";
   let i = 0;
   const n = sql.length;
+  let triggerDepth = 0;
   while (i < n) {
     const ch = sql[i];
     if (ch === "-" && sql[i + 1] === "-") {
@@ -343,7 +344,7 @@ function splitSqlStatements(sql: string): string[] {
       current += " ";
       continue;
     }
-    if (ch === "'" || ch === '"') {
+    if (ch === "'" || ch === '"' || ch === "\`") {
       const quote = ch;
       current += ch;
       i++;
@@ -361,7 +362,34 @@ function splitSqlStatements(sql: string): string[] {
       }
       continue;
     }
-    if (ch === ";") {
+    if (ch === "[") {
+      current += ch;
+      i++;
+      while (i < n && sql[i] !== "]") {
+        current += sql[i++];
+      }
+      if (i < n) current += sql[i++];
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let word = "";
+      while (i < n && /[A-Za-z0-9_$]/.test(sql[i])) {
+        word += sql[i++];
+      }
+      const upper = word.toUpperCase();
+      if (triggerDepth > 0) {
+        if (upper === "BEGIN") triggerDepth++;
+        else if (upper === "END") triggerDepth--;
+      } else if (
+        upper === "BEGIN" &&
+        /^CREATE\\s+(?:TEMP\\s+|TEMPORARY\\s+)?TRIGGER\\b/i.test(current.trim())
+      ) {
+        triggerDepth = 1;
+      }
+      current += word;
+      continue;
+    }
+    if (ch === ";" && triggerDepth === 0) {
       const trimmed = current.trim();
       if (trimmed) statements.push(trimmed);
       current = "";
@@ -392,11 +420,21 @@ export function migrate(
 
   if (dbPath && applied.size > 0 && existsSync(dbPath)) {
     const backupDir = path.resolve(path.dirname(dbPath), "..", ".deskspawn", "db-backups");
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const safeId = pending[0].id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40);
     try {
       mkdirSync(backupDir, { recursive: true });
-      const backupPath = path.join(backupDir, \`\${stamp}-\${safeId}.db\`);
+      let stampMs = Date.now();
+      let backupPath = path.join(
+        backupDir,
+        \`\${new Date(stampMs).toISOString().replace(/[:.]/g, "-")}-\${safeId}.db\`,
+      );
+      while (existsSync(backupPath)) {
+        stampMs += 1;
+        backupPath = path.join(
+          backupDir,
+          \`\${new Date(stampMs).toISOString().replace(/[:.]/g, "-")}-\${safeId}.db\`,
+        );
+      }
       db.query("VACUUM INTO ?").run(backupPath);
     } catch {
       console.warn("database backup failed");

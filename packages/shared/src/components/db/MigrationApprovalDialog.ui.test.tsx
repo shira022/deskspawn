@@ -7,7 +7,8 @@ const mocks = vi.hoisted(() => {
   class MigrationApprovalChangedError extends Error {
     constructor(
       message: string,
-      readonly pendingMigrations: PendingMigrationSummary,
+      readonly pendingMigrations: PendingMigrationSummary | null,
+      readonly code: string | null = null,
     ) {
       super(message);
       this.name = "MigrationApprovalChangedError";
@@ -160,13 +161,13 @@ describe("MigrationApprovalDialog", () => {
     expect(screen.queryByText(/ALTER TABLE users/)).not.toBeInTheDocument();
   });
 
-  it("approves pending ids, clears state and triggers reload", async () => {
+  it("approves reviewed id+sql pairs, clears state and triggers reload", async () => {
     render(<MigrationApprovalDialog />);
     fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
     await waitFor(() =>
       expect(mocks.approvePendingMigrations).toHaveBeenCalledWith("app-1", [
-        "0001_add_email",
-        "0002_cleanup",
+        { id: "0001_add_email", sql: approval.summary.pending[0].sql },
+        { id: "0002_cleanup", sql: approval.summary.pending[1].sql },
       ]),
     );
     expect(mocks.setPendingMigrationApproval).toHaveBeenCalledWith(null);
@@ -326,5 +327,99 @@ describe("MigrationApprovalDialog", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText(/ALTER TABLE users/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show SQL" })).toBeInTheDocument();
+  });
+
+  it("refreshes the dialog on 409 when the same migration id has different SQL", async () => {
+    const updated: PendingMigrationSummary = {
+      ...approval.summary,
+      pending: [
+        {
+          ...approval.summary.pending[0],
+          sql: "ALTER TABLE users DROP COLUMN email;",
+          destructive: true,
+          changes: [
+            {
+              kind: "drop_column",
+              destructive: true,
+              summaryKey: "db.migrationApproval.change.dropColumn",
+              params: { table: "users", column: "email" },
+              sql: "ALTER TABLE users DROP COLUMN email;",
+            },
+          ],
+        },
+      ],
+    };
+    mocks.approvePendingMigrations.mockRejectedValueOnce(
+      new mocks.MigrationApprovalChangedError(
+        "pending migrations changed",
+        updated,
+        "PENDING_MIGRATIONS_CHANGED",
+      ),
+    );
+    const { rerender } = render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Show SQL" }));
+    expect(screen.getByText(/-- 0001_add_email/)).toHaveTextContent("ADD COLUMN email TEXT");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The proposed changes were updated.",
+    );
+    expect(mocks.setPendingMigrationApproval).toHaveBeenCalledWith({
+      appId: "app-1",
+      summary: updated,
+    });
+
+    mockStore.pendingMigrationApproval = { appId: "app-1", summary: updated };
+    rerender(<MigrationApprovalDialog />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The proposed changes were updated.",
+    );
+    expect(screen.queryByText(/ADD COLUMN email TEXT/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show SQL" }));
+    expect(screen.getByText(/-- 0001_add_email/)).toHaveTextContent("DROP COLUMN email");
+  });
+
+  it("disables Apply when inspection failed while keeping Reject enabled", () => {
+    mockStore.pendingMigrationApproval = {
+      appId: "app-1",
+      summary: {
+        databaseExists: true,
+        destructive: true,
+        pending: [
+          {
+            id: "__inspect_failed__",
+            sql: "",
+            destructive: true,
+            changes: [
+              {
+                kind: "other",
+                destructive: true,
+                summaryKey: "db.migrationApproval.change.inspectFailed",
+                sql: "",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    render(<MigrationApprovalDialog />);
+    expect(screen.getAllByText("Could not check changes").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Apply changes" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Don't apply" })).toBeEnabled();
+  });
+
+  it("shows the inspect-failed explanation without updating the summary on MIGRATION_INSPECT_FAILED", async () => {
+    mocks.approvePendingMigrations.mockRejectedValueOnce(
+      new mocks.MigrationApprovalChangedError(
+        "Migration inspection failed",
+        null,
+        "MIGRATION_INSPECT_FAILED",
+      ),
+    );
+    render(<MigrationApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not check changes");
+    expect(screen.queryByText("The proposed changes were updated.")).not.toBeInTheDocument();
+    expect(mocks.setPendingMigrationApproval).not.toHaveBeenCalled();
   });
 });

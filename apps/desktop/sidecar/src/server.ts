@@ -21,7 +21,7 @@ import { createSerialQueue } from './install-queue.js';
 import { initMCPClients, closeMCPClients } from './mcp-client.js';
 import { findListeningPids, nextFallbackPort } from './port-utils.js';
 import { writeFileAtomic } from './atomic-write.js';
-import { pruneBackups, snapshotDatabase } from './checkpoint-db.js';
+
 import { safeChildEnv } from './safe-child.js';
 import { FLOW_HARNESS_ALLOWED_ORIGINS, patchViteConfigForFlowHarness } from './flow-harness.js';
 import {
@@ -1399,8 +1399,18 @@ function waitForChildExit(child: ChildProcess, timeoutMs = 500): Promise<void> {
 
 async function stopApiServerAndWait(): Promise<void> {
   const child = apiProcess;
+  const pid = child?.pid;
   stopApiServer();
-  if (child) await waitForChildExit(child, 1500);
+  if (!child || !pid) return;
+  await waitForChildExit(child, 1500);
+  if (child.exitCode === null && child.signalCode === null && process.platform !== 'win32') {
+    try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
+    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    await waitForChildExit(child, 1500);
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    throw new Error('API server did not stop');
+  }
 }
 
 /** Patch vite.config.ts's /api proxy target to the actual API port, only when it changes. */
@@ -1606,11 +1616,12 @@ export async function ensureApiServerFresh(dir: string): Promise<ApiFreshnessRes
     if (action === 'start') {
       const gate = await evaluateMigrationGate(resolvedDir);
       if (gate) {
+        await stopApiServerAndWait();
         return {
           apiChanged: true,
           restarted: false,
-          stopped: false,
-          apiPort: apiActualPort,
+          stopped: true,
+          apiPort: 0,
           needsApproval: true,
           pendingMigrations: gate,
         };
@@ -2191,19 +2202,15 @@ app.post('/api/db/backups/restore', async (req, res) => {
         if (fs.existsSync(dbPath)) {
           fs.mkdirSync(backupsDir, { recursive: true });
           let stampMs = Date.now();
-          let backupPath = path.join(
-            backupsDir,
-            `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`,
-          );
+          let backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`;
+          let backupPath = path.join(backupsDir, backupName);
           while (fs.existsSync(backupPath)) {
             stampMs += 1;
-            backupPath = path.join(
-              backupsDir,
-              `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`,
-            );
+            backupName = `${new Date(stampMs).toISOString().replace(/[:.]/g, '-')}-pre-restore.db`;
+            backupPath = path.join(backupsDir, backupName);
           }
-          await snapshotDatabase(dbPath, backupPath);
-          pruneBackups(backupsDir, 5, fileName);
+          await executors.createPreRestoreBackup(dbPath, backupsDir, backupName);
+          executors.pruneBackupsWithSiblings(backupsDir, 5, fileName);
         }
         fs.copyFileSync(sourcePath, tempPath);
         fs.copyFileSync(tempPath, dbPath);
@@ -3186,13 +3193,25 @@ app.get('/api/preview/migrations/pending', async (req, res) => {
 
 app.post('/api/preview/migrations/approve', async (req, res) => {
   try {
-    const { appId, ids } = req.body || {};
+    const { appId, migrations } = req.body || {};
     if (typeof appId !== 'string' || !validateAppIdLike(appId)) {
       res.status(400).json({ error: 'Invalid appId', errorCode: 'INVALID_APP_ID' });
       return;
     }
-    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
-      res.status(400).json({ error: 'ids must be an array of strings', errorCode: 'INVALID_IDS' });
+    if (
+      !Array.isArray(migrations) ||
+      !migrations.every(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          typeof item.sql === 'string',
+      )
+    ) {
+      res.status(400).json({
+        error: 'migrations must be an array of { id, sql }',
+        errorCode: 'INVALID_MIGRATIONS',
+      });
       return;
     }
     const dir = previewDir(appId);
@@ -3210,27 +3229,40 @@ app.post('/api/preview/migrations/approve', async (req, res) => {
       });
       return;
     }
-    if (summary.pending.length === 0) {
+    const submitted = new Map<string, string>();
+    for (const item of migrations as Array<{ id: string; sql: string }>) {
+      submitted.set(item.id, migrationSqlHash(item.sql));
+    }
+    const current = new Map<string, string>(
+      summary.pending.map((item) => [item.id, migrationSqlHash(item.sql)]),
+    );
+    if (
+      submitted.size !== migrations.length ||
+      submitted.size !== current.size ||
+      Array.from(submitted).some(([id, hash]) => current.get(id) !== hash)
+    ) {
+      res.status(409).json({
+        error: 'pending migrations changed',
+        errorCode: 'PENDING_MIGRATIONS_CHANGED',
+        pendingMigrations: summary,
+      });
+      return;
+    }
+    if (submitted.size === 0) {
       res.json({ approved: true, apiPort: apiActualPort, started: false, stillPending: [] });
       return;
     }
-    const submitted = [...ids].sort();
-    const current = summary.pending.map((item) => item.id).sort();
-    if (
-      submitted.length !== current.length ||
-      submitted.some((id, index) => id !== current[index])
-    ) {
-      res.status(409).json({ error: 'pending migrations changed', pendingMigrations: summary });
-      return;
-    }
-    const approved = approvedMigrationIds.get(resolvedDir) ?? new Map<string, string>();
-    for (const item of summary.pending) {
-      approved.set(item.id, migrationSqlHash(item.sql));
-    }
+    const approved = new Map<string, string>(submitted);
     approvedMigrationIds.set(resolvedDir, approved);
     const port = await enqueueApiOp(() => startApiServer(dir));
     const after = await currentPendingSummary(dir);
-    for (const item of after.pending) approved.delete(item.id);
+    const afterHashes = new Map<string, string>(
+      after.pending.map((item) => [item.id, migrationSqlHash(item.sql)]),
+    );
+    for (const [id, hash] of approved) {
+      if (afterHashes.get(id) !== hash) approved.delete(id);
+    }
+    if (after.pending.length === 0) clearDirApproval(dir);
     res.json({
       approved: true,
       apiPort: apiActualPort,

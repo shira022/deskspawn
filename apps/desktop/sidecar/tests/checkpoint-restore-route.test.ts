@@ -304,7 +304,7 @@ describe("checkpoint restore route and approval invalidation", () => {
     const res = await fetch(`http://127.0.0.1:${port}/api/preview/migrations/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ appId, ids: ["__inspect_failed__"] }),
+      body: JSON.stringify({ appId, migrations: [{ id: "__inspect_failed__", sql: "" }] }),
     });
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
@@ -347,12 +347,58 @@ describe("checkpoint restore route and approval invalidation", () => {
     const res = await fetch(`http://127.0.0.1:${port}/api/preview/migrations/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ appId, ids: ["002_x"] }),
+      body: JSON.stringify({
+        appId,
+        migrations: [{ id: "002_x", sql: "CREATE TABLE a (id INT);" }],
+      }),
     });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ approved: true, started: true, stillPending: [] });
     expect(spawnCount()).toBe(before + 1);
     expect(await mod.evaluateMigrationGate(dir)).toBeNull();
     expect(await mod.evaluateMigrationGate(dir)).toEqual(summaryB);
+  });
+
+  it("returns 409 when the same migration id changes SQL before approval and records no approval", async () => {
+    const { appId, dir } = makeApp();
+    fs.writeFileSync(path.join(dir, "data", "app.db"), "", "utf-8");
+    const summaryA: PendingMigrationSummary = {
+      databaseExists: true,
+      destructive: false,
+      pending: [{ id: "002_x", sql: "CREATE TABLE a (id INT);", changes: [], destructive: false }],
+    };
+    const summaryB: PendingMigrationSummary = {
+      databaseExists: true,
+      destructive: true,
+      pending: [{ id: "002_x", sql: "DROP TABLE a;", changes: [], destructive: true }],
+    };
+    const responses = [summaryA, summaryB];
+    let callIndex = 0;
+    mod.setMigrationInspectorForTests(async () => responses[Math.min(callIndex++, responses.length - 1)]);
+    const before = spawnCount();
+
+    const pending = await fetch(
+      `http://127.0.0.1:${port}/api/preview/migrations/pending?appId=${appId}`,
+    );
+    expect(await pending.json()).toEqual({ pendingMigrations: summaryA });
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/preview/migrations/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        appId,
+        migrations: [{ id: "002_x", sql: summaryA.pending[0].sql }],
+      }),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "pending migrations changed",
+      errorCode: "PENDING_MIGRATIONS_CHANGED",
+      pendingMigrations: summaryB,
+    });
+    expect(spawnCount()).toBe(before);
+
+    mod.setMigrationInspectorForTests(async () => summaryA);
+    expect(await mod.evaluateMigrationGate(dir)).toEqual(summaryA);
   });
 });

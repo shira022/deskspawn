@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { forwardRef } from "react";
 import { ChatPanel } from "./ChatPanel";
+import { useAppStore } from "../../store/useAppStore";
 import type { CheckpointRestoreResponse } from "../../lib/db-safety";
 
 const mocks = vi.hoisted(() => ({
@@ -246,6 +247,30 @@ describe("ChatPanel checkpoint data restore flow", () => {
     unmount();
     const timeout = new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 1000));
     expect(await Promise.race([editPromise!.then(() => "resolved"), timeout])).toBe("resolved");
-    expect(mocks.startGeneration).toHaveBeenCalledTimes(1);
+    expect(mocks.startGeneration).not.toHaveBeenCalled();
+    expect(mocks.updateMessage).not.toHaveBeenCalled();
+    expect(mocks.triggerReload).not.toHaveBeenCalled();
+  });
+
+  it("returns error instead of claiming restored when no app id is available", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const storeState = useAppStore.getState() as unknown as { currentAppId: string | null };
+    storeState.currentAppId = null;
+    try {
+      await startEdit();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Restore data too" }));
+      });
+      await waitFor(() => expect(mocks.addMessage).toHaveBeenCalledTimes(1));
+      expect(mocks.addMessage.mock.calls[0][0].content).toContain(
+        "Failed to restore the database. No active app id",
+      );
+      expect(mocks.applyCheckpointDataRestore).not.toHaveBeenCalled();
+      expect(mocks.startGeneration).not.toHaveBeenCalled();
+      expect(mocks.updateMessage).not.toHaveBeenCalled();
+    } finally {
+      storeState.currentAppId = "app-1";
+      warn.mockRestore();
+    }
   });
 });

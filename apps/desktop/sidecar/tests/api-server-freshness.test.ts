@@ -489,24 +489,46 @@ describe("generated API server freshness", () => {
       expect(invalid.status).toBe(400);
     });
 
-    it("rejects mismatched approval ids with 409 and starts the API server on matching ids", async () => {
-      const approve = (ids: string[]) =>
+    it("rejects mismatched approval migrations with 409 and starts the API server on matching sql", async () => {
+      const approve = (migrations: Array<{ id: string; sql: string }>) =>
         fetch(`http://127.0.0.1:${port}/api/preview/migrations/approve`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ appId: gatedApp.appId, ids }),
+          body: JSON.stringify({ appId: gatedApp.appId, migrations }),
         });
 
       const before = spawnCount();
-      const wrong = await approve(["002_wrong"]);
+      const wrong = await approve([{ id: "002_wrong", sql: fakeSummary.pending[0].sql }]);
       expect(wrong.status).toBe(409);
       expect(await wrong.json()).toMatchObject({
         error: "pending migrations changed",
+        errorCode: "PENDING_MIGRATIONS_CHANGED",
         pendingMigrations: fakeSummary,
       });
       expect(spawnCount()).toBe(before);
 
-      const right = await approve(["002_drop_column"]);
+      const alteredSql = await approve([
+        { id: "002_drop_column", sql: "ALTER TABLE notes DROP COLUMN other;" },
+      ]);
+      expect(alteredSql.status).toBe(409);
+      expect((await alteredSql.json()).errorCode).toBe("PENDING_MIGRATIONS_CHANGED");
+      expect(spawnCount()).toBe(before);
+
+      const malformed = await fetch(
+        `http://127.0.0.1:${port}/api/preview/migrations/approve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ appId: gatedApp.appId, ids: ["002_drop_column"] }),
+        },
+      );
+      expect(malformed.status).toBe(400);
+      expect((await malformed.json()).errorCode).toBe("INVALID_MIGRATIONS");
+      expect(spawnCount()).toBe(before);
+
+      const right = await approve([
+        { id: "002_drop_column", sql: fakeSummary.pending[0].sql },
+      ]);
       expect(right.status).toBe(200);
       expect(await right.json()).toMatchObject({ approved: true, started: true });
       expect(spawnCount()).toBe(before + 1);
@@ -518,6 +540,34 @@ describe("generated API server freshness", () => {
       expect(body.needsApproval).toBeUndefined();
       expect(body.apiRestarted).toBe(false);
       expect(spawnCount()).toBe(before + 1);
+    });
+
+    it("stops the old API server when the gate blocks a restart", async () => {
+      const approve = await fetch(`http://127.0.0.1:${port}/api/preview/migrations/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appId: gatedApp.appId,
+          migrations: [{ id: "002_drop_column", sql: fakeSummary.pending[0].sql }],
+        }),
+      });
+      expect(approve.status).toBe(200);
+      const { apiPort } = (await approve.json()) as { apiPort: number };
+      expect(apiPort).toBeGreaterThan(0);
+      expect(await isApiPortAlive(apiPort)).toBe(true);
+
+      mod.resetMigrationGateStateForTests();
+      mod.setActivePreviewDirForTests(gatedApp.projectDir);
+      writeServerEntry(gatedApp.projectDir, `${SAMPLE_SERVER_TS}// changed\n`);
+
+      const res = await sync(gatedApp.appId);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        needsApproval: true,
+        apiStopped: true,
+        apiPort: 0,
+      });
+      expect(await isApiPortAlive(apiPort)).toBe(false);
     });
 
     it("reject clears blocked state without spawning the API server", async () => {

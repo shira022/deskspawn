@@ -72,7 +72,9 @@ describe("db-safety", () => {
     expect(await getPendingMigrations("app-1")).toBeNull();
     expect(await listDbBackups("app-1")).toEqual([]);
     await expect(rejectPendingMigrations("app-1")).resolves.toBeUndefined();
-    await expect(approvePendingMigrations("app-1", ["001_init"])).rejects.toThrow();
+    await expect(
+      approvePendingMigrations("app-1", [{ id: "001_init", sql: "DROP TABLE old_items;" }]),
+    ).rejects.toThrow();
     await expect(restoreDbBackup("app-1", "backup.db")).rejects.toThrow();
     expect(sidecarFetch).not.toHaveBeenCalled();
   });
@@ -94,14 +96,18 @@ describe("db-safety", () => {
     await expect(getPendingMigrations("bad")).rejects.toThrow("Invalid appId");
   });
 
-  it("approvePendingMigrations posts { appId, ids }", async () => {
+  it("approvePendingMigrations posts { appId, migrations }", async () => {
     vi.mocked(sidecarFetch).mockResolvedValueOnce(jsonResponse(200, { approved: true }));
+    const migrations = [
+      { id: "001_init", sql: "DROP TABLE old_items;" },
+      { id: "002_more", sql: "CREATE TABLE more (id INT);" },
+    ];
 
-    await approvePendingMigrations("app-1", ["001_init", "002_more"]);
+    await approvePendingMigrations("app-1", migrations);
     expect(sidecarFetch).toHaveBeenCalledWith("/api/preview/migrations/approve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ appId: "app-1", ids: ["001_init", "002_more"] }),
+      body: JSON.stringify({ appId: "app-1", migrations }),
     });
   });
 
@@ -110,12 +116,12 @@ describe("db-safety", () => {
       jsonResponse(409, { error: "pending migrations changed" }),
     );
 
-    await expect(approvePendingMigrations("app-1", ["001_init"])).rejects.toThrow(
-      "pending migrations changed",
-    );
+    await expect(
+      approvePendingMigrations("app-1", [{ id: "001_init", sql: "DROP TABLE old_items;" }]),
+    ).rejects.toThrow("pending migrations changed");
   });
 
-  it("approvePendingMigrations throws MigrationApprovalChangedError on 409 with pendingMigrations", async () => {
+  it("approvePendingMigrations throws MigrationApprovalChangedError on 409 with code and summary", async () => {
     const updated: PendingMigrationSummary = {
       ...summary,
       pending: [
@@ -127,14 +133,57 @@ describe("db-safety", () => {
       ],
     };
     vi.mocked(sidecarFetch).mockResolvedValueOnce(
-      jsonResponse(409, { error: "pending migrations changed", pendingMigrations: updated }),
+      jsonResponse(409, {
+        error: "pending migrations changed",
+        errorCode: "PENDING_MIGRATIONS_CHANGED",
+        pendingMigrations: updated,
+      }),
     );
 
-    const err = await approvePendingMigrations("app-1", ["001_init"]).catch((e) => e);
+    const err = await approvePendingMigrations("app-1", [
+      { id: "001_init", sql: "DROP TABLE old_items;" },
+    ]).catch((e) => e);
     expect(err).toBeInstanceOf(MigrationApprovalChangedError);
     expect(err.name).toBe("MigrationApprovalChangedError");
     expect(err.message).toBe("pending migrations changed");
+    expect(err.code).toBe("PENDING_MIGRATIONS_CHANGED");
     expect(err.pendingMigrations).toEqual(updated);
+  });
+
+  it("approvePendingMigrations reads MIGRATION_INSPECT_FAILED code with pendingMigrations", async () => {
+    const inspectFailed: PendingMigrationSummary = {
+      databaseExists: true,
+      destructive: true,
+      pending: [
+        {
+          id: "__inspect_failed__",
+          sql: "",
+          destructive: true,
+          changes: [
+            {
+              kind: "other",
+              destructive: true,
+              summaryKey: "db.migrationApproval.change.inspectFailed",
+              sql: "",
+            },
+          ],
+        },
+      ],
+    };
+    vi.mocked(sidecarFetch).mockResolvedValueOnce(
+      jsonResponse(409, {
+        error: "Migration inspection failed",
+        errorCode: "MIGRATION_INSPECT_FAILED",
+        pendingMigrations: inspectFailed,
+      }),
+    );
+
+    const err = await approvePendingMigrations("app-1", [
+      { id: "001_init", sql: "DROP TABLE old_items;" },
+    ]).catch((e) => e);
+    expect(err).toBeInstanceOf(MigrationApprovalChangedError);
+    expect(err.code).toBe("MIGRATION_INSPECT_FAILED");
+    expect(err.pendingMigrations).toEqual(inspectFailed);
   });
 
   it("rejectPendingMigrations posts { appId }", async () => {

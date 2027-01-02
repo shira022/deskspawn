@@ -87,6 +87,7 @@ export function MigrationApprovalDialog() {
   if (!approval) return null;
 
   const { appId, summary } = approval;
+  const inspectFailed = summary.pending.some((p) => p.id === "__inspect_failed__");
 
   const handleApply = async () => {
     busyRef.current = true;
@@ -95,19 +96,25 @@ export function MigrationApprovalDialog() {
     try {
       await approvePendingMigrations(
         appId,
-        summary.pending.map((p) => p.id),
+        summary.pending.map((p) => ({ id: p.id, sql: p.sql })),
       );
       setPendingMigrationApproval(null);
       triggerReload();
     } catch (e) {
       if (e instanceof MigrationApprovalChangedError) {
-        preservedIdentityRef.current = approvalIdentity({
-          appId,
-          summary: e.pendingMigrations,
-        });
-        setPendingMigrationApproval({ appId, summary: e.pendingMigrations });
-        setShowSql(false);
-        setError(t("db.migrationApproval.changed"));
+        if (e.code !== "MIGRATION_INSPECT_FAILED") {
+          if (e.pendingMigrations) {
+            preservedIdentityRef.current = approvalIdentity({
+              appId,
+              summary: e.pendingMigrations,
+            });
+            setPendingMigrationApproval({ appId, summary: e.pendingMigrations });
+          }
+          setShowSql(false);
+          setError(t("db.migrationApproval.changed"));
+        } else {
+          setError(t("db.migrationApproval.change.inspectFailed"));
+        }
       } else {
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -205,6 +212,12 @@ export function MigrationApprovalDialog() {
           )}
         </div>
 
+        {inspectFailed && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            {t("db.migrationApproval.change.inspectFailed")}
+          </p>
+        )}
+
         {error && (
           <p role="alert" className="mt-3 text-xs text-destructive">
             {error}
@@ -223,7 +236,7 @@ export function MigrationApprovalDialog() {
           <button
             type="button"
             onClick={() => void handleApply()}
-            disabled={busy}
+            disabled={busy || inspectFailed}
             className="rounded bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
           >
             {t("db.migrationApproval.apply")}

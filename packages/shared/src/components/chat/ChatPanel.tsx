@@ -19,7 +19,7 @@ import type { PreviewStatus } from "../../lib/preview";
 
 const useChatSSE = useChatStream;
 
-type DataRestoreOutcome = "restored" | "kept" | "error";
+type DataRestoreOutcome = "restored" | "kept" | "error" | "cancelled";
 
 export function ChatPanel() {
   const messages = useAppStore((s) => s.messages);
@@ -195,7 +195,7 @@ export function ChatPanel() {
 
   useEffect(() => {
     return () => {
-      dataRestoreResolver.current?.("kept");
+      dataRestoreResolver.current?.("cancelled");
       dataRestoreResolver.current = null;
     };
   }, []);
@@ -229,7 +229,8 @@ export function ChatPanel() {
         setDataRestoreBusy(true);
         try {
           const pid = currentAppId ?? useAppStore.getState().currentAppId;
-          if (pid) await applyCheckpointDataRestore(pid, prompt.checkpointId);
+          if (!pid) throw new Error("No active app id");
+          await applyCheckpointDataRestore(pid, prompt.checkpointId);
           outcome = "restored";
         } catch (e) {
           outcome = "error";
@@ -269,6 +270,7 @@ export function ChatPanel() {
           setWorkspaceReady(false);
           const result = await restoreCheckpoint(prevAssistantMsg.checkpointId);
           const restoreOutcome = await promptDataRestore(prevAssistantMsg.checkpointId, result);
+          if (restoreOutcome === "cancelled") return;
           if (restoreOutcome === "error") {
             setWorkspaceReady(true);
             return;
@@ -313,6 +315,7 @@ export function ChatPanel() {
           setWorkspaceReady(false);
           const result = await restoreCheckpoint(prevAssistantMsg.checkpointId);
           const restoreOutcome = await promptDataRestore(prevAssistantMsg.checkpointId, result);
+          if (restoreOutcome === "cancelled") return;
           if (restoreOutcome === "error") {
             setWorkspaceReady(true);
             return;
@@ -396,6 +399,7 @@ export function ChatPanel() {
       const pid = useAppStore.getState().currentAppId;
       const result = pid ? await restoreCheckpoint(pid, cp.id) : undefined;
       const restoreOutcome = await promptDataRestore(cp.id, result);
+      if (restoreOutcome === "cancelled") return;
       setWorkspaceReady(true);
       // プレビューを復元後のファイル状態に同期する
       triggerReload();

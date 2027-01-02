@@ -19,6 +19,15 @@ let port = 0;
 let mod: typeof import("../src/server.js");
 const createdDirs: string[] = [];
 
+function defaultSnapshotDeps() {
+  return {
+    snapshotDb: async (src: string, dest: string) => {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(src, dest);
+    },
+  };
+}
+
 function makeApp(): string {
   const appId = `app-${crypto.randomUUID().replace(/-/g, "")}`;
   const dir = path.join(appsDir, appId);
@@ -83,12 +92,7 @@ describe("DB backups endpoints", () => {
     process.env.DESKSPAWN_PROJECTS_DIR = appsDir;
     process.env.BUN_PATH = fakeBunFile;
     delete process.env.DESKSPAWN_AUTH_TOKEN;
-    setCheckpointDbDepsForTests({
-      snapshotDb: async (src, dest) => {
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(src, dest);
-      },
-    });
+    setCheckpointDbDepsForTests(defaultSnapshotDeps());
     mod = await import("../src/server.js");
     server = await new Promise<Server>((resolve) => {
       const s = mod.app.listen(0, "127.0.0.1", () => resolve(s));
@@ -200,6 +204,46 @@ describe("DB backups endpoints", () => {
     expect(fs.readFileSync(path.join(backupDir(appId), preRestore!), "utf-8")).toBe("CURRENT-DB");
     expect(names).toContain(fileName);
     expect(names).not.toContain("2026-01-01T00-00-00-000Z-pre-migration.db");
+  });
+
+  it("falls back to a raw file safety backup when snapshotDb throws and prunes siblings", async () => {
+    const appId = makeApp();
+    writeCurrentDb(appId, "CORRUPT-DB");
+    fs.writeFileSync(path.join(appDir(appId), "data", "app.db-wal"), "wal", "utf-8");
+    fs.writeFileSync(path.join(appDir(appId), "data", "app.db-shm"), "shm", "utf-8");
+    for (let i = 1; i <= 5; i++) {
+      const name = `2026-01-0${i}T00-00-00-000Z-pre-migration.db`;
+      writeBackup(appId, name, `backup-${i}`);
+    }
+    const oldest = "2026-01-01T00-00-00-000Z-pre-migration.db";
+    fs.writeFileSync(path.join(backupDir(appId), `${oldest}-wal`), "old-wal", "utf-8");
+    fs.writeFileSync(path.join(backupDir(appId), `${oldest}-shm`), "old-shm", "utf-8");
+    const fileName = "2026-01-03T00-00-00-000Z-pre-migration.db";
+    fs.writeFileSync(path.join(backupDir(appId), `${fileName}-wal`), "keep-wal", "utf-8");
+
+    setCheckpointDbDepsForTests({
+      snapshotDb: async () => {
+        throw new Error("corrupt db");
+      },
+    });
+    try {
+      const res = await restore(appId, fileName);
+      expect(res.status).toBe(200);
+      expect(fs.readFileSync(path.join(appDir(appId), "data", "app.db"), "utf-8")).toBe("backup-3");
+
+      const preRestore = backupNames(appId).find((name) => name.endsWith("-pre-restore.db"));
+      expect(preRestore).toBeDefined();
+      expect(fs.readFileSync(path.join(backupDir(appId), preRestore!), "utf-8")).toBe("CORRUPT-DB");
+      expect(fs.readFileSync(path.join(backupDir(appId), `${preRestore!}-wal`), "utf-8")).toBe("wal");
+      expect(fs.readFileSync(path.join(backupDir(appId), `${preRestore!}-shm`), "utf-8")).toBe("shm");
+
+      expect(fs.existsSync(path.join(backupDir(appId), oldest))).toBe(false);
+      expect(fs.existsSync(path.join(backupDir(appId), `${oldest}-wal`))).toBe(false);
+      expect(fs.existsSync(path.join(backupDir(appId), `${oldest}-shm`))).toBe(false);
+      expect(fs.readFileSync(path.join(backupDir(appId), `${fileName}-wal`), "utf-8")).toBe("keep-wal");
+    } finally {
+      setCheckpointDbDepsForTests(defaultSnapshotDeps());
+    }
   });
 
   it("rejects traversal and invalid file names without changing the current DB", async () => {
